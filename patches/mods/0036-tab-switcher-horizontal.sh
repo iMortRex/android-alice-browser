@@ -265,7 +265,9 @@ public final class AliceTabStackHelper {
         @Nullable Activity activity =
                 org.chromium.base.ContextUtils.activityFromContext(
                         recyclerView.getContext());
-        if (reserveToolbar && isAliceCompactWindow(activity)) {
+        final boolean aliceReserveCompactToolbar =
+                reserveToolbar && isAliceCompactWindow(activity);
+        if (aliceReserveCompactToolbar) {
             contentBottom -=
                     recyclerView
                             .getResources()
@@ -277,6 +279,7 @@ public final class AliceTabStackHelper {
                         .getRootView()
                         .findViewById(R.id.hub_toolbar);
         if (reserveToolbar
+                && !aliceReserveCompactToolbar
                 && hubToolbar != null
                 && hubToolbar.getVisibility() == android.view.View.VISIBLE) {
             int[] recyclerLocation = new int[2];
@@ -306,6 +309,19 @@ public final class AliceTabStackHelper {
         return Math.max(
                 0,
                 (fullContentHeight - cardContentHeight) / 2);
+    }
+
+    /** @return 小窗横向卡片底部需要补回的高度。 */
+    private static int getCompactCardHeightCompensationPx(RecyclerView recyclerView) {
+        @Nullable Activity activity =
+                org.chromium.base.ContextUtils.activityFromContext(
+                        recyclerView.getContext());
+        if (!isAliceCompactWindow(activity)) return 0;
+        final android.content.res.Resources resources = recyclerView.getResources();
+        return resources.getDimensionPixelSize(R.dimen.tab_grid_card_margin)
+                + resources.getDimensionPixelSize(R.dimen.tab_grid_card_thumbnail_margin)
+                + resources.getDimensionPixelSize(
+                        org.chromium.chrome.R.dimen.toolbar_hairline_height);
     }
 
     /** @return 当前窗口是否比实际屏幕更窄或更矮；安卓小窗可能只缩短高度。 */
@@ -345,10 +361,23 @@ public final class AliceTabStackHelper {
             RecyclerView recyclerView,
             BrowserControlsStateProvider browserControls,
             boolean reserveToolbar) {
+        final int contentHeight = getContentHeight(recyclerView, reserveToolbar);
+        @Nullable Activity activity =
+                org.chromium.base.ContextUtils.activityFromContext(
+                        recyclerView.getContext());
+        if (reserveToolbar && isAliceCompactWindow(activity)) {
+            return Math.max(
+                    0,
+                    contentHeight
+                            - recyclerView
+                                    .getResources()
+                                    .getDimensionPixelSize(
+                                            org.chromium.chrome.R.dimen
+                                                    .toolbar_height_no_shadow));
+        }
         return Math.max(
                 0,
-                getContentHeight(recyclerView, reserveToolbar)
-                        - getVisibleBrowserControlsHeight(browserControls));
+                contentHeight - getVisibleBrowserControlsHeight(browserControls));
     }
 
     /** @return 卡片高度（px）：不含顶部工具栏和底部控制栏。 */
@@ -362,11 +391,19 @@ public final class AliceTabStackHelper {
             RecyclerView recyclerView,
             BrowserControlsStateProvider browserControls,
             boolean reserveToolbar) {
-        return Math.max(
-                1,
-                Math.round(getCardAreaHeight(
-                                recyclerView, browserControls, reserveToolbar)
-                        * CARD_HEIGHT_FRACTION));
+        int cardHeightPx =
+                Math.max(
+                        1,
+                        Math.round(
+                                getCardAreaHeight(
+                                                recyclerView,
+                                                browserControls,
+                                                reserveToolbar)
+                                        * CARD_HEIGHT_FRACTION));
+        if (reserveToolbar) {
+            cardHeightPx += getCompactCardHeightCompensationPx(recyclerView);
+        }
+        return cardHeightPx;
     }
 
     /**
@@ -2107,7 +2144,8 @@ public final class AliceTabStackHelper {
                                             + Math.round(
                                                     contentHeight
                                                             * VERTICAL_BIAS_FRACTION))
-                            + getCompactToolbarHalfHeightPx(mRecyclerView);
+                            + getCompactToolbarHalfHeightPx(mRecyclerView)
+                            + getCompactCardHeightCompensationPx(mRecyclerView) / 2;
 
             for (int position = 0; position < itemCount; position++) {
                 if (position == mDismissingPosition && mSwipeCommitted) continue;
