@@ -2965,6 +2965,14 @@ sed -i '/^    public Rect getTabThumbnailRect(int tabId) {$/i\
         if (position == TabModel.INVALID_TAB_INDEX) return null;\
         return mTabListCoordinator.getAliceRightCardViews(position);\
     }\
+\
+    public float getTabThumbnailAspectRatio(int tabId) {\
+        int position = mTabListCoordinator.getIndexFromTabId(tabId);\
+        if (position == TabModel.INVALID_TAB_INDEX) return 0f;\
+        return mTabListCoordinator\
+                .getContainerView()\
+                .getAliceStackTabThumbnailAspectRatio(position);\
+    }\
     // Alice patch end 0036\
 \
 ' "$path13"
@@ -3047,6 +3055,25 @@ import android.graphics.RectF;\
 
 sed -i '/^    Rect getRectOfTabThumbnail(int tabIndex) {$/i\
     // Alice patch start 0036\
+    float getAliceStackTabThumbnailAspectRatio(int tabIndex) {\
+        SimpleRecyclerViewAdapter.ViewHolder holder =\
+                (SimpleRecyclerViewAdapter.ViewHolder)\
+                        findViewHolderForAdapterPosition(tabIndex);\
+        if (holder == null || tabIndex == TabModel.INVALID_TAB_INDEX) return 0f;\
+        ViewLookupCachingFrameLayout root =\
+                (ViewLookupCachingFrameLayout) holder.itemView;\
+        View thumbnail = root.fastFindViewById(R.id.tab_thumbnail);\
+        if (!(thumbnail instanceof android.widget.ImageView)) return 0f;\
+        android.graphics.drawable.Drawable drawable =\
+                ((android.widget.ImageView) thumbnail).getDrawable();\
+        if (drawable == null\
+                || drawable.getIntrinsicWidth() <= 0\
+                || drawable.getIntrinsicHeight() <= 0) {\
+            return 0f;\
+        }\
+        return (float) drawable.getIntrinsicHeight() / drawable.getIntrinsicWidth();\
+    }\
+\
     Rect getAliceStackTabThumbnailRect(int tabIndex) {\
         SimpleRecyclerViewAdapter.ViewHolder holder =\
                 (SimpleRecyclerViewAdapter.ViewHolder)\
