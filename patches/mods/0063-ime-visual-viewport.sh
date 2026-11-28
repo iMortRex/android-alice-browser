@@ -105,6 +105,25 @@ sed -i '/^    private final Callback<ViewportInsets> mInsetObserver = _ -> updat
                     }\
                 }\
             };\
+    private final InsetObserver.WindowInsetObserver mAliceImeHeightObserver =\
+            new InsetObserver.WindowInsetObserver() {\
+                @Override\
+                public void onKeyboardInsetChanged(int inset) {\
+                    if (isDestroyed()\
+                            || inset <= 0\
+                            || mAliceImeAnimationActive\
+                            || !mAliceImeViewportLiftFrozen) {\
+                        return;\
+                    }\
+                    WindowInsetsCompat insets =\
+                            ViewCompat.getRootWindowInsets(getContentView());\
+                    if (insets == null\
+                            || !insets.isVisible(WindowInsetsCompat.Type.ime())) {\
+                        return;\
+                    }\
+                    syncFrozenAliceImeViewportHeight(getAliceKeyboardHeight(insets));\
+                }\
+            };\
     private final InsetObserver.WindowInsetsAnimationListener\
             mAliceImeAnimationListener =\
                     new InsetObserver.WindowInsetsAnimationListener() {\
@@ -112,7 +131,6 @@ sed -i '/^    private final Callback<ViewportInsets> mInsetObserver = _ -> updat
                         public void onPrepare(WindowInsetsAnimationCompat animation) {\
                             if ((animation.getTypeMask() \& WindowInsetsCompat.Type.ime())\
                                     != 0) {\
-                                mAliceImeViewportLiftFrozen = false;\
                                 mAliceImeAnimationActive =\
                                         shouldManageImeInVisualViewport();\
                                 if (!mAliceImeAnimationActive) return;\
@@ -134,7 +152,12 @@ sed -i '/^    private final Callback<ViewportInsets> mInsetObserver = _ -> updat
                         public void onProgress(\
                                 WindowInsetsCompat insets,\
                                 List<WindowInsetsAnimationCompat> runningAnimations) {\
-                            if (!mAliceImeAnimationActive) return;\
+                            if (!mAliceImeAnimationActive) {\
+                                if (!mAliceImeViewportLiftFrozen) return;\
+                                mAliceImeAnimationActive =\
+                                        shouldManageImeInVisualViewport();\
+                                if (!mAliceImeAnimationActive) return;\
+                            }\
                             int currentHeightPx = getAliceKeyboardHeight(insets);\
                             mAliceLastImeHeightPx = currentHeightPx;\
                             syncAliceImeViewportLift(currentHeightPx);\
@@ -208,7 +231,10 @@ sed -i '/^    private void updateVisualViewportBottomInset() {$/a\
                 mAliceLastImeHeightPx = 0;\
                 syncAliceImeViewportLift(0);\
             } else if (!mAliceImeViewportLiftFrozen) {\
+                mAliceLastImeHeightPx = imeHeight;\
                 syncAliceImeViewportLift(imeHeight);\
+            } else {\
+                syncFrozenAliceImeViewportHeight(imeHeight);\
             }\
             setVisualViewportBottomInset(0);\
             return;\
@@ -227,6 +253,7 @@ sed -i '/^    \/\*\* Sets the Visual Viewport bottom inset\. \*\/$/i\
         mAliceImeInsetObserver = observer;\
         mAliceImeInsetObserver.addWindowInsetsAnimationListener(\
                 mAliceImeAnimationListener);\
+        mAliceImeInsetObserver.addObserver(mAliceImeHeightObserver);\
         if (mAliceImeWindowAndroid != window) {\
             if (mAliceImeWindowAndroid != null) {\
                 mAliceImeWindowAndroid.removeActivityStateObserver(\
@@ -262,6 +289,7 @@ sed -i '/^    \/\*\* Sets the Visual Viewport bottom inset\. \*\/$/i\
         if (mAliceImeInsetObserver != null) {\
             mAliceImeInsetObserver.removeWindowInsetsAnimationListener(\
                     mAliceImeAnimationListener);\
+            mAliceImeInsetObserver.removeObserver(mAliceImeHeightObserver);\
             mAliceImeInsetObserver = null;\
         }\
         if (mAliceImeWindowAndroid != null) {\
@@ -367,6 +395,12 @@ sed -i '/^    \/\*\* Sets the Visual Viewport bottom inset\. \*\/$/i\
 \
     private void syncAliceImeViewportLift(int imeHeightPx) {\
         applyAliceImeViewportState(imeHeightPx);\
+    }\
+\
+    private void syncFrozenAliceImeViewportHeight(int imeHeightPx) {\
+        if (imeHeightPx <= 0 || imeHeightPx == mAliceLastImeHeightPx) return;\
+        mAliceLastImeHeightPx = imeHeightPx;\
+        syncAliceImeViewportLift(imeHeightPx);\
     }\
 \
     private void resetAliceImeViewportTranslation() {\
