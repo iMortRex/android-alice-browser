@@ -23,7 +23,6 @@ import java.util.function.Supplier;\
 sed -i '/^    private final int mBottomMargin;$/a\
     // Alice patch start 0068\
     private @Nullable Supplier<@Nullable Rect> mLiveCardRectSupplier;\
-    private float mAliceCardImageAspectRatio;\
     // Alice patch end 0068' "$path1"
 sed -i '/^    \/\*\* Returns whether to use the fallback animation\. \*\/$/,/^    }$/c\
     public boolean shouldUseFallbackAnimation() {\
@@ -38,14 +37,6 @@ sed -i '/^    \/\*\* Returns whether to use the fallback animation\. \*\/$/,/^  
     public @Nullable Supplier<@Nullable Rect> getLiveCardRectSupplier() {\
         return mLiveCardRectSupplier;\
     }\
-\
-    public void setAliceCardImageAspectRatio(float aspectRatio) {\
-        mAliceCardImageAspectRatio = aspectRatio;\
-    }\
-\
-    public float getAliceCardImageAspectRatio() {\
-        return mAliceCardImageAspectRatio;\
-    }\
     // Alice patch end 0068' "$path1"
 
 # 动画数据发布时绑定实时卡片位置查询。
@@ -54,8 +45,6 @@ sed -i '/^                                    bottomMargin));$/a\
         @Nullable ShrinkExpandAnimationData aliceAnimationData =\
                 animationDataSupplier.get();\
         if (aliceAnimationData != null) {\
-            aliceAnimationData.setAliceCardImageAspectRatio(\
-                    coordinator.getTabThumbnailAspectRatio(tabId));\
             aliceAnimationData.setLiveCardRectSupplier(\
                     () -> {\
                         Rect aliceLiveRect = coordinator.getTabThumbnailRect(tabId);\
@@ -103,13 +92,6 @@ sed -i '/^                                    bottomMargin));$/a\
         }\
         // Alice patch end 0068
 ' "$path2"
-
-sed -i '/^        mShrinkExpandAnimator\.setThumbnailSizeForOffset(animationData\.getThumbnailSize());$/i\
-        // Alice patch start 0068\
-        mShrinkExpandAnimator.setAliceCardImageAspectRatio(\
-                animationData.getAliceCardImageAspectRatio());\
-        // Alice patch end 0068
-' "$path3"
 
 # 动画帧中按进度插值实时卡片位置。
 sed -i '/^import java\.util\.function\.DoubleConsumer;$/a\
@@ -194,27 +176,13 @@ sed -i '/^                        mShrinkExpandImageView\.resetKeepingBitmap(ani
                         mShrinkExpandImageView.resetKeepingBitmap(aliceEndRect);\
                         // Alice patch end 0068' "$path3"
 
-# 横向预览按卡片图片的真实纵横比缩放，避免两张 bitmap 取整差异造成末帧抖动。
-sed -i '/^    private @Nullable Size mThumbnailSize;$/a\
-    // Alice patch start 0068\
-    private float mAliceCardImageAspectRatio;\
-    // Alice patch end 0068
-' "$path4"
-
-sed -i '/^    public void setThumbnailSizeForOffset(@Nullable Size thumbnailSize) {$/i\
-    // Alice patch start 0068\
-    public void setAliceCardImageAspectRatio(float aspectRatio) {\
-        mAliceCardImageAspectRatio = aspectRatio;\
-    }\
-    // Alice patch end 0068
-' "$path4"
-
+# 横向预览始终按当前 Bitmap 的真实纵横比缩放，避免加载中的占位图污染动画比例。
 sed -i '/^        final float scale = (float) currentRectWidth \/ bitmapWidth;$/c\
         // Alice patch start 0068\
         float imageScaleX = (float) currentRectWidth / bitmapWidth;\
         float imageScaleY = imageScaleX;\
-        if (HubAnimationConstants.isAliceHorizontalStyle()\
-                \&\& mAliceCardImageAspectRatio > 0f) {\
+        if (HubAnimationConstants.isAliceHorizontalStyle()) {\
+            float cardImageAspectRatio = (float) bitmap.getHeight() / bitmapWidth;\
             int cardWidth = Math.min(mInitialRect.width(), mFinalRect.width());\
             int viewportWidth = Math.max(mInitialRect.width(), mFinalRect.width());\
             float expansionFraction =\
@@ -227,13 +195,13 @@ sed -i '/^        final float scale = (float) currentRectWidth \/ bitmapWidth;$/
             float cardImageWidth =\
                     Math.max(\
                             currentRectWidth,\
-                            currentRectHeight / mAliceCardImageAspectRatio);\
+                            currentRectHeight / cardImageAspectRatio);\
             float naturalImageHeight =\
                     (float) currentRectWidth * bitmap.getHeight() / bitmapWidth;\
             float cardImageHeight =\
                     Math.max(\
                             naturalImageHeight,\
-                            cardImageWidth * mAliceCardImageAspectRatio - 1f);\
+                            cardImageWidth * cardImageAspectRatio - 1f);\
             float imageWidth =\
                     currentRectWidth\
                             + (cardImageWidth - currentRectWidth) * cardAspectWeight;\

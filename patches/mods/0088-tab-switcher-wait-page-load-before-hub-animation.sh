@@ -1,11 +1,14 @@
 #!/bin/bash
 # 横向牌堆点击非当前标签时，让标签切换的布局和绘制先完成，再启动 Hub 收起动画。
-# 只延后动画启动，不等待网页加载；当前标签和默认标签网格样式保持原时序。
+# 加载中的网页不请求缩略图快照，避免等待 JPEG 捕获。
+# 没有缩略图快照时不等待动画超时，立即使用退场动画。
+# 当前标签和默认标签网格样式保持原有时序。
 # 依赖 0036-tab-switcher-horizontal.sh。
 
 set -e
 
 path1="chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java"
+path2="chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/ShrinkExpandHubLayoutAnimatorProvider.java"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0088' "$path1"; then
@@ -56,3 +59,45 @@ sed -i '/^    public void destroy() {$/a\
         mRootView.removeCallbacks(mAliceDeferredHubHide);\
         // Alice patch end 0088
 ' "$path1"
+
+# 加载中的横向标签没有稳定快照，跳过会等待 JPEG 捕获的缩略图请求。
+sed -i '/^                    mTabContentManager\.getEtc1TabThumbnailWithCallback(tabId, thumbnailCallback);$/c\
+                    // Alice patch start 0088\
+                    if (HubAnimationConstants.isAliceHorizontalStyle()\
+                            \&\& currentTab != null\
+                            \&\& currentTab.isLoading()) {\
+                        thumbnailCallback.onResult(null);\
+                    } else {\
+                        mTabContentManager.getEtc1TabThumbnailWithCallback(\
+                                tabId, thumbnailCallback);\
+                    }\
+                    // Alice patch end 0088' "$path1"
+
+# 记录缩略图回调返回的具体结果，区分“尚未返回”和“没有快照”。
+sed -i '/^        private final WeakReference<Runnable> mOnFinishedRunnableRef;$/a\
+        // Alice patch start 0088\
+        private boolean mAliceBitmapUnavailable;\
+        // Alice patch end 0088
+' "$path2"
+
+sed -i '/^        public void onResult(@Nullable Bitmap bitmap) {$/a\
+            // Alice patch start 0088\
+            mAliceBitmapUnavailable = bitmap == null;\
+            // Alice patch end 0088
+' "$path2"
+
+sed -i '/^        boolean bitmapSatisfied =$/,/^        if (!bitmapSatisfied || !mLayoutSatisfied) return;$/c\
+        // Alice patch start 0088\
+        boolean bitmapSatisfied =\
+                mBitmapCallback == null || mShrinkExpandImageView.getBitmap() != null;\
+        if (!bitmapSatisfied\
+                \&\& mBitmapCallback != null\
+                \&\& mBitmapCallback.mAliceBitmapUnavailable\
+                \&\& (mAnimationType == HubLayoutAnimationType.SHRINK_TAB\
+                        || mAnimationType == HubLayoutAnimationType.EXPAND_TAB)\
+                \&\& HubAnimationConstants.isAliceHorizontalStyle()) {\
+            supplyFallbackAnimator();\
+            return;\
+        }\
+        if (!bitmapSatisfied || !mLayoutSatisfied) return;\
+        // Alice patch end 0088' "$path2"

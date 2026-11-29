@@ -110,11 +110,17 @@ sed -i '/^    private final Callback<ViewportInsets> mInsetObserver = _ -> updat
                 @Override\
                 public void onKeyboardInsetChanged(int inset) {\
                     if (isDestroyed()\
-                            || inset <= 0\
-                            || mAliceImeAnimationActive\
-                            || !mAliceImeViewportLiftFrozen) {\
+                            || mAliceImeAnimationActive) {\
                         return;\
                     }\
+                    if (inset <= 0) {\
+                        getContentView()\
+                                .postOnAnimation(\
+                                        TabViewAndroidDelegate.this::\
+                                                reconcileAliceImeViewportAfterAnimation);\
+                        return;\
+                    }\
+                    if (!mAliceImeViewportLiftFrozen) return;\
                     WindowInsetsCompat insets =\
                             ViewCompat.getRootWindowInsets(getContentView());\
                     if (insets == null\
@@ -181,6 +187,10 @@ sed -i '/^    private final Callback<ViewportInsets> mInsetObserver = _ -> updat
                             mAliceImeViewportLiftFrozen = finalHeightPx > 0;\
                             syncAliceImeViewportLift(finalHeightPx);\
                             setVisualViewportBottomInset(0);\
+                            getContentView()\
+                                    .postOnAnimation(\
+                                            TabViewAndroidDelegate.this::\
+                                                    reconcileAliceImeViewportAfterAnimation);\
                         }\
                     };\
     // Alice patch end 0063\
@@ -318,6 +328,24 @@ sed -i '/^    \/\*\* Sets the Visual Viewport bottom inset\. \*\/$/i\
         mAliceImeAnimationActive = shouldManageImeInVisualViewport();\
         if (!mAliceImeAnimationActive) return;\
         mAliceLastImeHeightPx = imeHeightPx;\
+        syncAliceImeViewportLift(imeHeightPx);\
+    }\
+\
+    // Window inset animations can finish before their root insets settle. Recheck on the next\
+    // frame so a selection menu that hides the IME cannot leave the visual viewport frozen.\
+    private void reconcileAliceImeViewportAfterAnimation() {\
+        if (isDestroyed() || mAliceImeAnimationActive) return;\
+        WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(getContentView());\
+        boolean imeVisible =\
+                insets != null\ \&\& insets.isVisible(WindowInsetsCompat.Type.ime());\
+        int imeHeightPx =\
+                insets == null ? 0 : getAliceKeyboardHeight(insets);\
+        if (!shouldManageImeInVisualViewport() || !imeVisible || imeHeightPx <= 0) {\
+            resetAliceImeViewportTranslation();\
+            return;\
+        }\
+        mAliceLastImeHeightPx = imeHeightPx;\
+        mAliceImeViewportLiftFrozen = true;\
         syncAliceImeViewportLift(imeHeightPx);\
     }\
 \
