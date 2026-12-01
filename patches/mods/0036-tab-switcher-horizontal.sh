@@ -793,6 +793,14 @@ public final class AliceTabStackHelper {
         return false;
     }
 
+    /** 点击发生时冻结补位，保留卡片当前屏幕位置。 */
+    public static boolean finishSwipeFillForTap(@Nullable RecyclerView recyclerView) {
+        if (recyclerView == null) return false;
+        RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();
+        return layoutManager instanceof AliceStackLayoutManager stackLayoutManager
+                && stackLayoutManager.finishSwipeFillForTap();
+    }
+
     /** 上滑未达到关闭阈值或手势结束时清理挤压状态。 */
     public static void onSwipeCleared(@Nullable RecyclerView recyclerView) {
         if (recyclerView == null) return;
@@ -973,7 +981,10 @@ public final class AliceTabStackHelper {
         private float mSwipeUndoDropProgress;
         private @Nullable View mSwipeUndoRestoredView;
         private @Nullable ValueAnimator mSwipeUndoAnimator;
+        private boolean mSwipeFillPending;
+        private boolean mSwipeFillFrozen;
         private int mTapFocusPosition = RecyclerView.NO_POSITION;
+        private @Nullable View mTapFocusView;
         private @Nullable ValueAnimator mTapAnimator;
         private int mEnterFocusPosition = RecyclerView.NO_POSITION;
         private @Nullable ValueAnimator mEnterAnimator;
@@ -1077,6 +1088,7 @@ public final class AliceTabStackHelper {
         }
 
         void updateSwipeReplacement(int anchorPosition, float swipeProgress) {
+            if (mSwipeFillFrozen) return;
             if (mSwipeCommitted) return;
             final float clampedSwipeProgress = Math.max(0f, Math.min(1f, swipeProgress));
             if (!mSwipeReplacementActive) {
@@ -1127,6 +1139,12 @@ public final class AliceTabStackHelper {
 
         void finishSwipeReplacementAndThen(
                 int anchorPosition, @Nullable Runnable onComplete) {
+            if (mSwipeFillFrozen) {
+                if (onComplete != null) {
+                    runWithoutItemAnimations(onComplete);
+                }
+                return;
+            }
             updateSwipeReplacement(anchorPosition, 1f);
             mProgress = mSwipeReplacementTargetProgress;
             mSwipeReplacementFraction = 1f;
@@ -1143,11 +1161,26 @@ public final class AliceTabStackHelper {
             mDismissingPosition = RecyclerView.NO_POSITION;
             mSwipeReplacementActive = false;
             mSwipeReplacementFraction = 0f;
+            mSwipeFillPending = true;
             mSwipeCommitted = false;
             mDiagonalSwipeCandidate = false;
             mDiagonalDirectionBypassPending = false;
             mRecyclerView.requestLayout();
             mRecyclerView.post(this::snapToNearestCard);
+        }
+
+        boolean finishSwipeFillForTap() {
+            if (!mSwipeReplacementActive && !mSwipePushActive && !mSwipeFillPending) {
+                return false;
+            }
+            mSwipeFillFrozen = true;
+            mSwipeFillPending = false;
+            mRecyclerView.removeCallbacks(mSnapRunnable);
+            mSnapPending = false;
+            if (mRecyclerView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {
+                mRecyclerView.stopScroll();
+            }
+            return true;
         }
 
         private void runWithoutItemAnimations(Runnable action) {
@@ -1203,6 +1236,7 @@ public final class AliceTabStackHelper {
             mDismissingPosition = RecyclerView.NO_POSITION;
             mSwipeReplacementActive = false;
             mSwipeReplacementFraction = 0f;
+            mSwipeFillFrozen = false;
             cancelHubTapAnimation();
         }
 
@@ -1226,6 +1260,7 @@ public final class AliceTabStackHelper {
 
             mTapAnimatingViews.clear();
             mTapFocusPosition = RecyclerView.NO_POSITION;
+            mTapFocusView = null;
             mEnterFocusPosition = RecyclerView.NO_POSITION;
             mSwipePushAnchor = RecyclerView.NO_POSITION;
             mSwipePushProgress = 0f;
@@ -1234,6 +1269,8 @@ public final class AliceTabStackHelper {
             mDismissingPosition = RecyclerView.NO_POSITION;
             mSwipeReplacementActive = false;
             mSwipeReplacementFraction = 0f;
+            mSwipeFillPending = false;
+            mSwipeFillFrozen = false;
             mUserInteractionActive = false;
             cancelReorderExpansion();
             cancelReorderAvoidanceAnimations();
@@ -1499,6 +1536,7 @@ public final class AliceTabStackHelper {
         }
 
         void setSwipePush(int anchorPosition, float pushProgress, boolean active) {
+            if (mSwipeFillFrozen) return;
             if (mSwipeCommitted) return;
             final boolean allowPush =
                     active
@@ -1555,6 +1593,7 @@ public final class AliceTabStackHelper {
                 mSavedItemAnimator = itemAnimator;
                 mRecyclerView.setItemAnimator(null);
             }
+            mTapFocusView = findViewByPosition(focusedPosition);
             mTapFocusPosition =
                     Math.max(0, Math.min(itemCount - 1, focusedPosition));
             org.chromium.chrome.browser.hub.HubAnimationConstants
@@ -1562,6 +1601,12 @@ public final class AliceTabStackHelper {
         }
 
         void startTapAnimationNow() {
+            if (mTapFocusView != null) {
+                int currentFocusPosition = getPosition(mTapFocusView);
+                if (currentFocusPosition != RecyclerView.NO_POSITION) {
+                    mTapFocusPosition = currentFocusPosition;
+                }
+            }
             if (mTapFocusPosition == RecyclerView.NO_POSITION) {
                 return;
             }
@@ -1581,7 +1626,10 @@ public final class AliceTabStackHelper {
                             if (child == null) continue;
                             int position = mRecyclerView.getChildAdapterPosition(child);
                             if (position == RecyclerView.NO_POSITION) continue;
-                            if (position == mTapFocusPosition) continue;
+                            if (child == mTapFocusView
+                                    || position == mTapFocusPosition) {
+                                continue;
+                            }
                             int distance = Math.abs(position - mTapFocusPosition);
                             float scaleGain =
                                     TAP_NEIGHBOR_SCALE_GAIN / Math.max(1, distance);
@@ -1752,6 +1800,7 @@ public final class AliceTabStackHelper {
             }
             mTapAnimatingViews.clear();
             mTapFocusPosition = RecyclerView.NO_POSITION;
+            mTapFocusView = null;
             if (mSavedItemAnimator != null) {
                 mRecyclerView.setItemAnimator(mSavedItemAnimator);
                 mSavedItemAnimator = null;
@@ -1983,6 +2032,15 @@ public final class AliceTabStackHelper {
                             ? 0
                             : mRecyclerView.getAdapter().getItemCount();
             if (itemCount == 0) return;
+            mSwipeFillPending = false;
+            mSwipeFillFrozen = false;
+            mSwipeReplacementActive = false;
+            mSwipeReplacementFraction = 0f;
+            mDismissingPosition = RecyclerView.NO_POSITION;
+            mSwipeCommitted = false;
+            mSwipePushAnchor = RecyclerView.NO_POSITION;
+            mSwipePushProgress = 0f;
+            mSwipePushActive = false;
             // 上一次卡片的延迟 reset 不能取消新一轮进入动画。
             mRecyclerView.removeCallbacks(mTapResetRunnable);
             if (mTapFocusPosition != RecyclerView.NO_POSITION || mTapAnimator != null) {
@@ -3003,6 +3061,12 @@ sed -i '/^    private TabListItemOnClickListenerProvider getTabListItemOnClickLi
                 if (AliceTabStackHelper.isStackLayout(recyclerView)) {\
                     int position = mTabListCoordinator.getIndexFromTabId(tabId);\
                     if (position != TabModel.INVALID_TAB_INDEX) {\
+                        if (AliceTabStackHelper.finishSwipeFillForTap(recyclerView)) {\
+                            AliceTabStackHelper.animateNeighborAvoidance(\
+                                    recyclerView, position);\
+                            mMediator.onTabSelecting(tabId);\
+                            return;\
+                        }\
                         AliceTabStackHelper.animateNeighborAvoidance(\
                                 recyclerView, position);\
                         mMediator.onTabSelecting(tabId);\
