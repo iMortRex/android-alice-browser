@@ -14,7 +14,7 @@
 #   - 长按排序时所有卡片缩放到 50% 并紧挨展开，松手后还原并吸附落位。
 #   - 上滑关闭时左侧卡片会向右挤压；点击时中心卡和邻卡严格跟随 Hub 预览图动画进度。
 #   - 小窗中的卡片和 Hub 预览图统一使用视图全局变换坐标，卡片高度避开底部工具栏，
-#     并且不使用底部搜索框的额外留白。
+#     小窗中列表容器左右 padding 清零，并且不使用底部搜索框的额外留白。
 #   - 设置里改样式后不用重启浏览器：下次打开标签管理页时会自动切换布局。
 #   - 横向样式捕获缩略图时使用更高倍率；默认样式继续沿用 0038 的清晰度设置。
 
@@ -188,6 +188,8 @@ public final class AliceTabStackHelper {
 
     /** 已经装到某个标签列表上的横向样式状态，卸载时要还回去。 */
     private static final WeakHashMap<RecyclerView, Integer> sPreviousOverScrollModes =
+            new WeakHashMap<>();
+    private static final WeakHashMap<RecyclerView, int[]> sPreviousHorizontalPaddings =
             new WeakHashMap<>();
     private static final WeakHashMap<RecyclerView, RecyclerView.OnScrollListener> sSnapListeners =
             new WeakHashMap<>();
@@ -612,6 +614,16 @@ public final class AliceTabStackHelper {
         final int previousOverScrollMode = recyclerView.getOverScrollMode();
         sPreviousOverScrollModes.put(recyclerView, previousOverScrollMode);
         recyclerView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sPreviousHorizontalPaddings.put(
+                recyclerView,
+                new int[] {
+                    recyclerView.getPaddingStart(), recyclerView.getPaddingEnd()
+                });
+        recyclerView.setPaddingRelative(
+                0,
+                recyclerView.getPaddingTop(),
+                0,
+                recyclerView.getPaddingBottom());
         AliceStackLayoutManager layoutManager =
                 new AliceStackLayoutManager(
                         recyclerView, browserControls, onLayoutCompleted);
@@ -867,6 +879,14 @@ public final class AliceTabStackHelper {
         Integer previousOverScrollMode = sPreviousOverScrollModes.remove(recyclerView);
         if (previousOverScrollMode != null) {
             recyclerView.setOverScrollMode(previousOverScrollMode);
+        }
+        int[] previousHorizontalPadding = sPreviousHorizontalPaddings.remove(recyclerView);
+        if (previousHorizontalPadding != null) {
+            recyclerView.setPaddingRelative(
+                    previousHorizontalPadding[0],
+                    recyclerView.getPaddingTop(),
+                    previousHorizontalPadding[1],
+                    recyclerView.getPaddingBottom());
         }
         RecyclerView.OnScrollListener snapListener = sSnapListeners.remove(recyclerView);
         if (snapListener != null) {
