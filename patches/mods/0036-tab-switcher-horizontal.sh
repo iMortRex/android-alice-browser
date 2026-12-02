@@ -671,6 +671,7 @@ public final class AliceTabStackHelper {
                 new AliceStackLayoutManager(
                         recyclerView, browserControls, onLayoutCompleted);
         recyclerView.setLayoutManager(layoutManager);
+        recyclerView.setChildDrawingOrderCallback(layoutManager::getChildDrawingOrder);
         RecyclerView.OnScrollListener snapListener =
                 new RecyclerView.OnScrollListener() {
                     @Override
@@ -928,6 +929,7 @@ public final class AliceTabStackHelper {
         if (layoutManager instanceof AliceStackLayoutManager stackLayoutManager) {
             stackLayoutManager.shutdown();
         }
+        recyclerView.setChildDrawingOrderCallback(null);
         recyclerView.stopScroll();
         Integer previousOverScrollMode = sPreviousOverScrollModes.remove(recyclerView);
         if (previousOverScrollMode != null) {
@@ -1023,6 +1025,7 @@ public final class AliceTabStackHelper {
         private boolean mDiagonalDirectionBypassPending;
         private boolean mHorizontalDragStarted;
         private boolean mStackDragActive;
+        private int[] mChildDrawingOrder = new int[0];
         private float mReorderExpansionProgress;
         private @Nullable ValueAnimator mReorderAnimator;
         private final WeakHashMap<View, Integer> mReorderAvoidanceStartLefts =
@@ -1425,6 +1428,29 @@ public final class AliceTabStackHelper {
             if (position == RecyclerView.NO_POSITION) return;
             mPredictedSnapProgress = position;
             mHasPredictedSnapProgress = true;
+        }
+
+        int getChildDrawingOrder(int childCount, int drawingIndex) {
+            if (!mStackDragActive) return drawingIndex;
+            if (drawingIndex <= 0 || mChildDrawingOrder.length != childCount) {
+                rebuildChildDrawingOrder(childCount);
+            }
+            return mChildDrawingOrder[drawingIndex];
+        }
+
+        private void rebuildChildDrawingOrder(int childCount) {
+            mChildDrawingOrder = new int[childCount];
+            for (int i = 0; i < childCount; i++) {
+                int insertionIndex = i;
+                while (insertionIndex > 0
+                        && getChildAt(mChildDrawingOrder[insertionIndex - 1]).getZ()
+                                > getChildAt(i).getZ()) {
+                    mChildDrawingOrder[insertionIndex] =
+                            mChildDrawingOrder[insertionIndex - 1];
+                    insertionIndex--;
+                }
+                mChildDrawingOrder[insertionIndex] = i;
+            }
         }
 
         void prepareReorderAvoidance(View selectedView) {
