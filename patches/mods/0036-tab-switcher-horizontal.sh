@@ -146,6 +146,9 @@ public final class AliceTabStackHelper {
     /** 中心卡到左侧第一张卡的单独间距。 */
     private static final float FIRST_LEFT_OFFSET_FRACTION = 0.15f;
 
+    /** 首卡向左越界时，整组卡片向右位移的缩放比例。 */
+    private static final float LEFT_EDGE_EXPANSION_FACTOR = 0.3f;
+
     /** 右侧位移的线性分量。 */
     private static final float RIGHT_OFFSET_LINEAR_FRACTION = 0.48f;
 
@@ -2517,20 +2520,27 @@ public final class AliceTabStackHelper {
         private int getCardLeftPx(int position, int cardWidthPx, int itemCount) {
             final int normalLeft =
                     AliceTabStackHelper.getCardLeftPx(
-                            getEffectiveDistance(position),
+                            getLayoutDistance(position),
                             getWidth(),
                             cardWidthPx,
                             getCardInsetPx());
             if (mReorderExpansionProgress <= 0f) return normalLeft;
-            final float expandedLeft =
+            final float reorderExpandedLeft =
                     (getWidth() - cardWidthPx) / 2f
                             + (position - mProgress)
                                     * cardWidthPx
                                     * REORDER_STEP_FRACTION;
             return Math.round(
                     normalLeft
-                            + (expandedLeft - normalLeft)
+                            + (reorderExpandedLeft - normalLeft)
                                     * mReorderExpansionProgress);
+        }
+
+        private float getLayoutDistance(int position) {
+            final float distance = getEffectiveDistance(position);
+            return mProgress < 0f
+                    ? distance + mProgress * (1f - LEFT_EDGE_EXPANSION_FACTOR)
+                    : distance;
         }
 
         private void applyLayoutChildTransform(View child, float distance) {
