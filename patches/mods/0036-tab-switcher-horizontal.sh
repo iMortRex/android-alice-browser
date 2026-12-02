@@ -10,6 +10,11 @@
 #     中心卡前的卡片按紧凑间距向左堆叠，中心卡后的卡片按大跨度向右展开；
 #     所有卡片左边不会越过屏幕左侧。
 #   - 滚动停止时把离屏幕中心最近的卡片平滑吸附到中心。
+#   - 第一张和最后一张卡片允许继续向外拖拽，正常拖拽极限为 156dp；
+#     正常拖向首尾时也会逐渐增加阻力。只有最终卡片是首尾，且投影落点越过边界的
+#     距离超过容差时，才按速度吸附到不同距离的外扩位置并回弹；速度越快外扩越远。
+#     进入外扩区域和返回中心使用独立动画，进入阶段快速起步并随外扩距离增加而减速。
+#     回弹速度随松手速度提高，并有最短动画时长限制，避免回弹过快。
 #   - 向上滑关闭标签；长按水平拖拽调整顺序，普通左右滑仍用来滚动卡片列表。
 #   - 长按排序时所有卡片缩放到 50% 并紧挨展开，松手后还原并吸附落位。
 #   - 上滑关闭时左侧卡片会向右挤压；点击时中心卡和邻卡严格跟随 Hub 预览图动画进度。
@@ -173,6 +178,41 @@ public final class AliceTabStackHelper {
 
     /** 松手速度换算惯性距离的时间窗口。 */
     private static final float SNAP_PROJECTION_TIME_MS = 280f;
+
+    /** 首尾卡片正常拖拽能够到达的最大滚动距离。 */
+    private static final float EDGE_OVERSCROLL_DISTANCE_DP = 156f;
+
+    /** 动画吸附时允许到达的最大外扩距离。 */
+    private static final float EDGE_ANIMATION_EXTENSION_DISTANCE_DP = 100f;
+
+    /** 达到正常拖拽极限所需的额外拖拽距离倍率；越向外阻尼越强。 */
+    private static final float EDGE_OVERSCROLL_DRAG_DISTANCE_MULTIPLIER = 2.5f;
+
+    /** 普通卡片离开中心时逐渐增加的最大阻力比例。 */
+    private static final float NORMAL_DRAG_MAX_RESISTANCE_FRACTION = 0.35f;
+
+    /** 距离首尾一张半卡片时开始增加普通拖拽阻力。 */
+    private static final float NORMAL_EDGE_RESISTANCE_RANGE_PROGRESS = 1.5f;
+
+    /** 首尾边界处的普通拖拽阻力比例。 */
+    private static final float NORMAL_EDGE_MAX_RESISTANCE_FRACTION = 0.35f;
+
+    /** 用于动画判断的有效滑动速度上下限（px/ms）。 */
+    private static final float EDGE_MOTION_MIN_INPUT_VELOCITY_PX_PER_MS = 1f;
+
+    private static final float EDGE_MOTION_MAX_INPUT_VELOCITY_PX_PER_MS = 8f;
+
+    /** 投影落点越过首尾边界但不超过该距离时，仍吸附到首尾卡片。 */
+    private static final float EDGE_BOUNCE_LANDING_TOLERANCE_DP = 8f;
+
+    /** 进入外扩和回落共用同一组速度时长，保证两段动画同步。 */
+    private static final long EDGE_MOTION_MAX_DURATION_MS = 320L;
+
+    private static final long EDGE_MOTION_MIN_DURATION_MS = 180L;
+
+    /** 扩张和回落共用一条起止速度都为零的平滑曲线。 */
+    private static final android.view.animation.Interpolator EDGE_MOTION_INTERPOLATOR =
+            input -> input * input * input * (input * (input * 6f - 15f) + 10f);
 
     /** 点击卡片时左右邻卡的放大增量。 */
     private static final float TAP_NEIGHBOR_SCALE_GAIN = 0.2f;
@@ -979,9 +1019,16 @@ public final class AliceTabStackHelper {
                 new WeakHashMap<>();
         private int mReorderAvoidanceGeneration;
         private @Nullable VelocityTracker mTouchVelocityTracker;
-        private int mPredictedSnapTarget = RecyclerView.NO_POSITION;
+        private float mLastHorizontalVelocityPxPerMs;
+        private float mLastReleaseVelocityPxPerMs;
+        private float mPredictedSnapProgress;
+        private boolean mHasPredictedSnapProgress;
+        private boolean mEdgeBounceRequested;
+        private boolean mEdgeDragOverscrollAllowed;
         private boolean mPredictiveSnapRequested;
         private boolean mSnapPending;
+        private @Nullable ValueAnimator mEdgeMotionAnimator;
+        private @Nullable ValueAnimator mEdgeBounceAnimator;
         private int mSwipePushAnchor = RecyclerView.NO_POSITION;
         private float mSwipePushProgress;
         private boolean mSwipePushActive;
@@ -1059,7 +1106,7 @@ public final class AliceTabStackHelper {
             } else if (!mDidInitialLayout) {
                 mProgress = itemCount - 1f;
             } else {
-                mProgress = clampProgress(mProgress, itemCount);
+                mProgress = clampProgressWithEdgeOverscroll(mProgress, itemCount);
             }
             mDidInitialLayout = true;
 
@@ -1076,6 +1123,8 @@ public final class AliceTabStackHelper {
             final int itemCount = state.getItemCount();
             if (itemCount == 0 || dx == 0) return 0;
             mHorizontalDragStarted = true;
+            cancelEdgeMotion();
+            cancelEdgeBounce();
 
             final int scrollDx;
             if (mStackDragActive) {
@@ -1098,8 +1147,15 @@ public final class AliceTabStackHelper {
             final int cardWidthPx = getLayoutCardWidthPx();
             final int cardHeightPx = getLayoutCardHeightPx();
             final float stepPx = cardWidthPx * SCROLL_STEP_FRACTION;
+            final float progressDelta = scrollDx / stepPx;
+            final float dragProgressDelta =
+                    mUserInteractionActive && !mStackDragActive
+                            ? applyNormalDragResistance(
+                                    mProgress, progressDelta, itemCount)
+                            : progressDelta;
             final float targetProgress =
-                    clampProgress(mProgress + scrollDx / stepPx, itemCount);
+                    applyEdgeOverscrollResistance(
+                            mProgress, dragProgressDelta, itemCount);
             if (targetProgress == mProgress) return 0;
 
             mProgress = targetProgress;
@@ -1251,6 +1307,8 @@ public final class AliceTabStackHelper {
             mRecyclerView.removeCallbacks(mSnapRunnable);
             mRecyclerView.removeCallbacks(mSwipeClearRunnable);
             mSnapPending = false;
+            cancelEdgeMotion();
+            cancelEdgeBounce();
             cancelSwipeUndoAnimation();
             mSwipeCommitted = false;
             mDismissingPosition = RecyclerView.NO_POSITION;
@@ -1266,6 +1324,8 @@ public final class AliceTabStackHelper {
             mRecyclerView.removeCallbacks(mSwipeClearRunnable);
             releaseTouchVelocityTracker();
             removeEnterAnimationPreDrawListener();
+            cancelEdgeMotion();
+            cancelEdgeBounce();
             cancelSwipeUndoAnimation();
 
             ValueAnimator tapAnimator = mTapAnimator;
@@ -1292,6 +1352,9 @@ public final class AliceTabStackHelper {
             mSwipeFillPending = false;
             mSwipeFillFrozen = false;
             mUserInteractionActive = false;
+            mHasPredictedSnapProgress = false;
+            mEdgeBounceRequested = false;
+            mEdgeDragOverscrollAllowed = false;
             cancelReorderExpansion();
             cancelReorderAvoidanceAnimations();
             mStackDragActive = false;
@@ -1306,9 +1369,13 @@ public final class AliceTabStackHelper {
         void onUserInteractionStarted() {
             cancelReorderExpansion();
             cancelReorderAvoidanceAnimations();
+            cancelEdgeMotion();
+            cancelEdgeBounce();
             mStackDragActive = false;
             mUserInteractionActive = true;
-            mPredictedSnapTarget = RecyclerView.NO_POSITION;
+            mHasPredictedSnapProgress = false;
+            mEdgeBounceRequested = false;
+            mEdgeDragOverscrollAllowed = true;
             mPredictiveSnapRequested = false;
             mRecyclerView.removeCallbacks(mSnapRunnable);
             mSnapPending = false;
@@ -1336,7 +1403,8 @@ public final class AliceTabStackHelper {
 
         void setStackDragTarget(int position) {
             if (position == RecyclerView.NO_POSITION) return;
-            mPredictedSnapTarget = position;
+            mPredictedSnapProgress = position;
+            mHasPredictedSnapProgress = true;
         }
 
         void prepareReorderAvoidance(View selectedView) {
@@ -1444,6 +1512,12 @@ public final class AliceTabStackHelper {
                 mTouchDownTime = event.getEventTime();
                 mLastMoveTime = mTouchDownTime;
                 mLastMoveY = mTouchDownY;
+                mLastHorizontalVelocityPxPerMs = 0f;
+                mLastReleaseVelocityPxPerMs = 0f;
+                mEdgeBounceRequested = false;
+                mEdgeDragOverscrollAllowed = true;
+                cancelEdgeMotion();
+                cancelEdgeBounce();
                 releaseTouchVelocityTracker();
                 mTouchVelocityTracker = VelocityTracker.obtain();
                 mTouchVelocityTracker.addMovement(event);
@@ -1454,6 +1528,7 @@ public final class AliceTabStackHelper {
             }
             if (action == android.view.MotionEvent.ACTION_UP
                     || action == android.view.MotionEvent.ACTION_CANCEL) {
+                mEdgeDragOverscrollAllowed = false;
                 mLastMoveTime = event.getEventTime();
                 mLastMoveY = event.getY();
                 if (mTouchVelocityTracker != null) {
@@ -1474,10 +1549,22 @@ public final class AliceTabStackHelper {
                             mTouchVelocityTracker.computeCurrentVelocity(1000);
                             velocityX = mTouchVelocityTracker.getXVelocity() / 1000f;
                         }
+                        final long gestureDurationMs =
+                                Math.max(
+                                        1L,
+                                        event.getEventTime() - mTouchDownTime);
+                        final float averageVelocityPxPerMs =
+                                Math.abs(event.getX() - mTouchDownX)
+                                        / gestureDurationMs;
+                        mLastReleaseVelocityPxPerMs = Math.abs(velocityX);
+                        mLastHorizontalVelocityPxPerMs =
+                                Math.min(
+                                        Math.abs(velocityX),
+                                        averageVelocityPxPerMs);
                         requestPredictiveSnap(velocityX);
                     }
                     releaseTouchVelocityTracker();
-                    return moved;
+                    return moved && !mEdgeBounceRequested;
                 }
                 releaseTouchVelocityTracker();
                 return false;
@@ -1535,6 +1622,7 @@ public final class AliceTabStackHelper {
         }
 
         void onUserInteractionEnded() {
+            mEdgeDragOverscrollAllowed = false;
             mUserInteractionActive = false;
             snapToNearestCard();
         }
@@ -1881,7 +1969,7 @@ public final class AliceTabStackHelper {
                     mRecyclerView.getAdapter() == null
                             ? 0
                             : mRecyclerView.getAdapter().getItemCount();
-            if (itemCount <= 1) return false;
+            if (itemCount == 0) return false;
             final int direction = velocityX > 0f ? -1 : 1;
             final float stepPx =
                     getLayoutCardWidthPx() * SCROLL_STEP_FRACTION;
@@ -1889,9 +1977,28 @@ public final class AliceTabStackHelper {
                     speedPxPerMs * SNAP_PROJECTION_TIME_MS / stepPx;
             final float projectedProgress =
                     mProgress + direction * projectedSteps;
-            final int target = Math.round(projectedProgress);
-            mPredictedSnapTarget =
-                    Math.max(0, Math.min(itemCount - 1, target));
+            final int edgeTarget =
+                    Math.max(
+                            0,
+                            Math.min(
+                                    itemCount - 1,
+                                    Math.round(projectedProgress)));
+            final boolean movingPastFirst = edgeTarget == 0 && velocityX > 0f;
+            final boolean movingPastLast =
+                    edgeTarget == itemCount - 1 && velocityX < 0f;
+            final float edgeOvershootProgress =
+                    movingPastFirst
+                            ? -projectedProgress
+                            : projectedProgress - (itemCount - 1f);
+            mEdgeBounceRequested =
+                    (movingPastFirst || movingPastLast)
+                            && edgeOvershootProgress
+                                    > getEdgeBounceLandingToleranceProgress()
+                            && getNormalizedEdgeBounceSpeed(
+                                            mLastReleaseVelocityPxPerMs)
+                                    > 0f;
+            mPredictedSnapProgress = edgeTarget;
+            mHasPredictedSnapProgress = !mEdgeBounceRequested;
             mPredictiveSnapRequested = true;
             return true;
         }
@@ -1937,21 +2044,30 @@ public final class AliceTabStackHelper {
                     mRecyclerView.getAdapter() == null
                             ? 0
                             : mRecyclerView.getAdapter().getItemCount();
-            if (itemCount <= 1) return;
+            if (itemCount == 0) return;
 
-            final int targetProgress;
-            if (mPredictedSnapTarget != RecyclerView.NO_POSITION) {
-                targetProgress = mPredictedSnapTarget;
-                mPredictedSnapTarget = RecyclerView.NO_POSITION;
+            float target;
+            if (mHasPredictedSnapProgress) {
+                target = mPredictedSnapProgress;
+                mHasPredictedSnapProgress = false;
             } else {
-                targetProgress = Math.round(mProgress);
+                target = Math.round(mProgress);
             }
-            if (Math.abs(targetProgress - mProgress) < 0.001f) return;
+            final boolean outsideCurrent = isOutsideEdge(mProgress, itemCount);
+            if (!mEdgeBounceRequested && outsideCurrent) {
+                startEdgeReturn(clampProgress(mProgress, itemCount));
+                return;
+            }
+            if (mEdgeBounceRequested && outsideCurrent) {
+                startEdgeBounce(itemCount);
+                return;
+            }
+            if (Math.abs(target - mProgress) < 0.001f) return;
 
             final float stepPx =
                     getLayoutCardWidthPx() * SCROLL_STEP_FRACTION;
             final int snapDx =
-                    Math.round((targetProgress - mProgress) * stepPx);
+                    Math.round((target - mProgress) * stepPx);
             if (snapDx != 0) {
                 mRecyclerView.smoothScrollBy(
                         snapDx,
@@ -2052,6 +2168,12 @@ public final class AliceTabStackHelper {
                             ? 0
                             : mRecyclerView.getAdapter().getItemCount();
             if (itemCount == 0) return;
+            cancelEdgeMotion();
+            cancelEdgeBounce();
+            mHasPredictedSnapProgress = false;
+            mEdgeBounceRequested = false;
+            mEdgeDragOverscrollAllowed = false;
+            mPredictiveSnapRequested = false;
             mSwipeFillPending = false;
             mSwipeFillFrozen = false;
             mSwipeReplacementActive = false;
@@ -2334,6 +2456,264 @@ public final class AliceTabStackHelper {
             mSwipeUndoRestoredView = child;
             final float startOffset = -(child.getTop() + child.getHeight());
             child.setTranslationY(startOffset * mSwipeUndoDropProgress);
+        }
+
+        private float getMaxEdgeOverscrollProgress() {
+            final float density =
+                    mRecyclerView.getResources().getDisplayMetrics().density;
+            final float stepPx =
+                    getLayoutCardWidthPx() * SCROLL_STEP_FRACTION;
+            return EDGE_OVERSCROLL_DISTANCE_DP * density / stepPx;
+        }
+
+        private float getMaxAnimatedEdgeExtensionProgress() {
+            final float density =
+                    mRecyclerView.getResources().getDisplayMetrics().density;
+            final float stepPx =
+                    getLayoutCardWidthPx() * SCROLL_STEP_FRACTION;
+            return EDGE_ANIMATION_EXTENSION_DISTANCE_DP * density / stepPx;
+        }
+
+        private float applyEdgeOverscrollResistance(
+                float progress, float progressDelta, int itemCount) {
+            final float lastProgress = Math.max(0, itemCount - 1);
+            final float maxOverscrollProgress =
+                    mUserInteractionActive && mEdgeDragOverscrollAllowed
+                            ? getMaxEdgeOverscrollProgress()
+                            : getMaxAnimatedEdgeExtensionProgress()
+                                    * getNormalizedEdgeBounceSpeed(
+                                            mLastReleaseVelocityPxPerMs);
+            if (!mUserInteractionActive && progress < -maxOverscrollProgress) {
+                return progressDelta > 0f ? progress + progressDelta : progress;
+            }
+            if (!mUserInteractionActive
+                    && progress > lastProgress + maxOverscrollProgress) {
+                return progressDelta < 0f ? progress + progressDelta : progress;
+            }
+            if (!mUserInteractionActive
+                    && !mEdgeBounceRequested) {
+                return clampProgress(progress + progressDelta, itemCount);
+            }
+            if (progress < 0f && progressDelta > 0f) {
+                return progress + progressDelta;
+            }
+            if (progress > lastProgress && progressDelta < 0f) {
+                return progress + progressDelta;
+            }
+
+            if (progress < 0f) {
+                final float resistance =
+                        1f - 0.8f * Math.min(1f, -progress / maxOverscrollProgress);
+                return Math.max(
+                        -maxOverscrollProgress,
+                        progress + progressDelta * resistance);
+            }
+            if (progress > lastProgress) {
+                final float resistance =
+                        1f
+                                - 0.8f
+                                        * Math.min(
+                                                1f,
+                                                (progress - lastProgress)
+                                                        / maxOverscrollProgress);
+                return Math.min(
+                        lastProgress + maxOverscrollProgress,
+                        progress + progressDelta * resistance);
+            }
+
+            final float targetProgress = progress + progressDelta;
+            if (targetProgress < 0f) {
+                return -getResistedEdgeOverscroll(
+                        -targetProgress, maxOverscrollProgress);
+            }
+            if (targetProgress > lastProgress) {
+                return lastProgress
+                        + getResistedEdgeOverscroll(
+                                targetProgress - lastProgress,
+                                maxOverscrollProgress);
+            }
+            return targetProgress;
+        }
+
+        private float applyNormalDragResistance(
+                float progress, float progressDelta, int itemCount) {
+            if (progressDelta == 0f) return progressDelta;
+            final float cardOutwardFraction =
+                    Math.min(1f, Math.abs(progress - Math.round(progress)) * 2f);
+            float resistance =
+                    1f
+                            - NORMAL_DRAG_MAX_RESISTANCE_FRACTION
+                                    * cardOutwardFraction
+                                    * cardOutwardFraction;
+            if (itemCount <= 1) return progressDelta * resistance;
+
+            final float lastProgress = itemCount - 1f;
+            final float resistanceRange =
+                    Math.min(NORMAL_EDGE_RESISTANCE_RANGE_PROGRESS, lastProgress);
+            if (resistanceRange <= 0f) return progressDelta * resistance;
+
+            final float outwardFraction;
+            if (progressDelta < 0f) {
+                outwardFraction =
+                        Math.max(0f, Math.min(1f, (resistanceRange - progress) / resistanceRange));
+            } else {
+                outwardFraction =
+                        Math.max(
+                                0f,
+                                Math.min(
+                                        1f,
+                                        (progress - (lastProgress - resistanceRange))
+                                                / resistanceRange));
+            }
+            resistance *=
+                    1f
+                            - NORMAL_EDGE_MAX_RESISTANCE_FRACTION
+                                    * outwardFraction
+                                    * outwardFraction;
+            return progressDelta * resistance;
+        }
+
+        private float getResistedEdgeOverscroll(
+                float rawOverscrollProgress, float maxOverscrollProgress) {
+            if (maxOverscrollProgress <= 0f) return 0f;
+            final float rawFraction =
+                    Math.min(
+                            1f,
+                            rawOverscrollProgress
+                                    / (maxOverscrollProgress
+                                            * EDGE_OVERSCROLL_DRAG_DISTANCE_MULTIPLIER));
+            final float inverse = 1f - rawFraction;
+            return maxOverscrollProgress * (1f - inverse * inverse);
+        }
+
+        private float clampProgressWithEdgeOverscroll(float progress, int itemCount) {
+            final float lastProgress = Math.max(0, itemCount - 1);
+            final float overscrollProgress = getMaxEdgeOverscrollProgress();
+            return Math.max(
+                    -overscrollProgress,
+                    Math.min(lastProgress + overscrollProgress, progress));
+        }
+
+        private boolean isOutsideEdge(float progress, int itemCount) {
+            final float lastProgress = Math.max(0, itemCount - 1);
+            return progress < -0.001f || progress > lastProgress + 0.001f;
+        }
+
+        private void startEdgeReturn(float targetProgress) {
+            final float startProgress = mProgress;
+            if (Math.abs(targetProgress - startProgress) < 0.001f) return;
+
+            cancelEdgeMotion();
+            cancelEdgeBounce();
+            mPredictiveSnapRequested = false;
+            final ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+            mEdgeMotionAnimator = animator;
+            animator.setDuration(getEdgeMotionDurationMs());
+            animator.setInterpolator(EDGE_MOTION_INTERPOLATOR);
+            animator.addUpdateListener(
+                    animation -> {
+                        if (mEdgeMotionAnimator != animator) return;
+                        final float fraction =
+                                (float) animation.getAnimatedValue();
+                        mProgress =
+                                startProgress
+                                        + (targetProgress - startProgress) * fraction;
+                        mRecyclerView.requestLayout();
+                    });
+            animator.addListener(
+                    new android.animation.AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(android.animation.Animator animation) {
+                            if (mEdgeMotionAnimator != animator) return;
+                            mEdgeMotionAnimator = null;
+                            mProgress = targetProgress;
+                            mRecyclerView.requestLayout();
+                        }
+                    });
+            animator.start();
+        }
+
+        private long getEdgeMotionDurationMs() {
+            final float normalizedSpeed =
+                    getNormalizedEdgeBounceSpeed(mLastHorizontalVelocityPxPerMs);
+            return Math.round(
+                    EDGE_MOTION_MAX_DURATION_MS
+                            - (EDGE_MOTION_MAX_DURATION_MS
+                                            - EDGE_MOTION_MIN_DURATION_MS)
+                                    * normalizedSpeed);
+        }
+
+        private void cancelEdgeMotion() {
+            final ValueAnimator animator = mEdgeMotionAnimator;
+            mEdgeMotionAnimator = null;
+            if (animator != null) animator.cancel();
+        }
+
+        private int getCurrentAdapterItemCount() {
+            return mRecyclerView.getAdapter() == null
+                    ? 0
+                    : mRecyclerView.getAdapter().getItemCount();
+        }
+
+        private void startEdgeBounce(int itemCount) {
+            final float startProgress = mProgress;
+            final float endProgress = startProgress < 0f ? 0f : itemCount - 1f;
+            if (Math.abs(endProgress - startProgress) < 0.001f) return;
+
+            cancelEdgeBounce();
+            mPredictiveSnapRequested = false;
+            mEdgeBounceRequested = false;
+            final ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+            mEdgeBounceAnimator = animator;
+            animator.setDuration(getEdgeMotionDurationMs());
+            animator.setInterpolator(EDGE_MOTION_INTERPOLATOR);
+            animator.addUpdateListener(
+                    animation -> {
+                        if (mEdgeBounceAnimator != animator) return;
+                        final float fraction =
+                                (float) animation.getAnimatedValue();
+                        mProgress =
+                                startProgress
+                                        + (endProgress - startProgress) * fraction;
+                        mRecyclerView.requestLayout();
+                    });
+            animator.addListener(
+                    new android.animation.AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(android.animation.Animator animation) {
+                            if (mEdgeBounceAnimator != animator) return;
+                            mEdgeBounceAnimator = null;
+                            mProgress = endProgress;
+                            mRecyclerView.requestLayout();
+                        }
+                    });
+            animator.start();
+        }
+
+        private float getNormalizedEdgeBounceSpeed(float velocityPxPerMs) {
+            final float clampedSpeed =
+                    Math.max(
+                            EDGE_MOTION_MIN_INPUT_VELOCITY_PX_PER_MS,
+                            Math.min(
+                                    EDGE_MOTION_MAX_INPUT_VELOCITY_PX_PER_MS,
+                                    Math.abs(velocityPxPerMs)));
+            return (clampedSpeed - EDGE_MOTION_MIN_INPUT_VELOCITY_PX_PER_MS)
+                    / (EDGE_MOTION_MAX_INPUT_VELOCITY_PX_PER_MS
+                            - EDGE_MOTION_MIN_INPUT_VELOCITY_PX_PER_MS);
+        }
+
+        private float getEdgeBounceLandingToleranceProgress() {
+            final float stepPx =
+                    getLayoutCardWidthPx() * SCROLL_STEP_FRACTION;
+            final float density =
+                    mRecyclerView.getResources().getDisplayMetrics().density;
+            return EDGE_BOUNCE_LANDING_TOLERANCE_DP * density / stepPx;
+        }
+
+        private void cancelEdgeBounce() {
+            final ValueAnimator animator = mEdgeBounceAnimator;
+            mEdgeBounceAnimator = null;
+            if (animator != null) animator.cancel();
         }
 
         private float clampProgress(float progress, int itemCount) {
