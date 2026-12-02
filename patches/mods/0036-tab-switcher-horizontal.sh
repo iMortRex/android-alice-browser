@@ -179,6 +179,9 @@ public final class AliceTabStackHelper {
     /** 松手速度换算惯性距离的时间窗口。 */
     private static final float SNAP_PROJECTION_TIME_MS = 280f;
 
+    /** 回弹被触摸打断后，使用这段反向拖动距离收回剩余外扩。 */
+    private static final float INTERRUPTED_EDGE_HANDOFF_DRAG_DP = 24f;
+
     /** 首尾卡片正常拖拽能够到达的最大滚动距离。 */
     private static final float EDGE_OVERSCROLL_DISTANCE_DP = 156f;
 
@@ -738,6 +741,16 @@ public final class AliceTabStackHelper {
         return false;
     }
 
+    /** 触摸按下时无条件停止扩张、惯性和回弹动画。 */
+    public static void stopEdgeMotionForTouchDown(
+            @Nullable RecyclerView recyclerView) {
+        if (recyclerView == null) return;
+        RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();
+        if (layoutManager instanceof AliceStackLayoutManager stackLayoutManager) {
+            stackLayoutManager.stopEdgeMotionForTouchDown();
+        }
+    }
+
     /** 标记长按拖拽排序状态，并避免拖拽结束时按甩动速度跨过多张卡片。 */
     public static void setStackDragActive(
             @Nullable RecyclerView recyclerView, boolean active) {
@@ -1025,6 +1038,9 @@ public final class AliceTabStackHelper {
         private boolean mHasPredictedSnapProgress;
         private boolean mEdgeBounceRequested;
         private boolean mEdgeDragOverscrollAllowed;
+        private boolean mInterruptedEdgeDragActive;
+        private float mInterruptedEdgeDragProgressRemaining;
+        private float mInterruptedEdgeDragTravelPxRemaining;
         private boolean mPredictiveSnapRequested;
         private boolean mSnapPending;
         private @Nullable ValueAnimator mEdgeMotionAnimator;
@@ -1153,9 +1169,13 @@ public final class AliceTabStackHelper {
                             ? applyNormalDragResistance(
                                     mProgress, progressDelta, itemCount)
                             : progressDelta;
+            final float interruptedEdgeDelta =
+                    applyInterruptedEdgeDragHandoff(scrollDx, itemCount);
+            final float resistedProgressDelta =
+                    dragProgressDelta + interruptedEdgeDelta;
             final float targetProgress =
                     applyEdgeOverscrollResistance(
-                            mProgress, dragProgressDelta, itemCount);
+                            mProgress, resistedProgressDelta, itemCount);
             if (targetProgress == mProgress) return 0;
 
             mProgress = targetProgress;
@@ -1563,9 +1583,11 @@ public final class AliceTabStackHelper {
                                         averageVelocityPxPerMs);
                         requestPredictiveSnap(velocityX);
                     }
+                    clearInterruptedEdgeDragHandoff();
                     releaseTouchVelocityTracker();
                     return moved && !mEdgeBounceRequested;
                 }
+                clearInterruptedEdgeDragHandoff();
                 releaseTouchVelocityTracker();
                 return false;
             }
@@ -1587,6 +1609,88 @@ public final class AliceTabStackHelper {
                 mDiagonalDirectionBypassPending = true;
             }
             return false;
+        }
+
+        void stopEdgeMotionForTouchDown() {
+            final boolean interruptedMotion =
+                    mEdgeMotionAnimator != null || mEdgeBounceAnimator != null;
+            mRecyclerView.removeCallbacks(mSnapRunnable);
+            mSnapPending = false;
+            mPredictiveSnapRequested = false;
+            mHasPredictedSnapProgress = false;
+            mEdgeBounceRequested = false;
+            beginInterruptedEdgeDragIfNeeded(interruptedMotion);
+            cancelEdgeMotion();
+            cancelEdgeBounce();
+        }
+
+        private void beginInterruptedEdgeDragIfNeeded(boolean interruptedMotion) {
+            mInterruptedEdgeDragActive = false;
+            mInterruptedEdgeDragProgressRemaining = 0f;
+            mInterruptedEdgeDragTravelPxRemaining = 0f;
+            final int itemCount = getCurrentAdapterItemCount();
+            if (!interruptedMotion || itemCount <= 1) return;
+            final float lastProgress = itemCount - 1f;
+            final float outsideProgress =
+                    mProgress < 0f
+                            ? -mProgress
+                            : mProgress > lastProgress
+                                    ? mProgress - lastProgress
+                                    : 0f;
+            if (outsideProgress <= 0.001f) return;
+            final float density =
+                    mRecyclerView.getResources().getDisplayMetrics().density;
+            final float stepPx =
+                    getLayoutCardWidthPx() * SCROLL_STEP_FRACTION;
+            mInterruptedEdgeDragActive = true;
+            mInterruptedEdgeDragProgressRemaining = outsideProgress;
+            mInterruptedEdgeDragTravelPxRemaining =
+                    Math.min(
+                            INTERRUPTED_EDGE_HANDOFF_DRAG_DP * density,
+                            outsideProgress * stepPx);
+        }
+
+        private float applyInterruptedEdgeDragHandoff(int scrollDx, int itemCount) {
+            if (!mInterruptedEdgeDragActive
+                    || !mUserInteractionActive
+                    || itemCount <= 1
+                    || scrollDx == 0
+                    || mInterruptedEdgeDragTravelPxRemaining <= 0f
+                    || mInterruptedEdgeDragProgressRemaining <= 0f) {
+                return 0f;
+            }
+            final float lastProgress = itemCount - 1f;
+            final boolean movingInward =
+                    (mProgress < 0f && scrollDx > 0)
+                            || (mProgress > lastProgress && scrollDx < 0);
+            if (!movingInward) return 0f;
+
+            final float handoffPx =
+                    Math.min(
+                            Math.abs(scrollDx),
+                            mInterruptedEdgeDragTravelPxRemaining);
+            final float progressPerPx =
+                    mInterruptedEdgeDragProgressRemaining
+                            / mInterruptedEdgeDragTravelPxRemaining;
+            final float handoffProgress =
+                    Math.min(
+                            mInterruptedEdgeDragProgressRemaining,
+                            handoffPx * progressPerPx);
+            mInterruptedEdgeDragTravelPxRemaining -= handoffPx;
+            mInterruptedEdgeDragProgressRemaining -= handoffProgress;
+            if (mInterruptedEdgeDragProgressRemaining <= 0.0001f
+                    || mInterruptedEdgeDragTravelPxRemaining <= 0.5f) {
+                mInterruptedEdgeDragActive = false;
+                mInterruptedEdgeDragProgressRemaining = 0f;
+                mInterruptedEdgeDragTravelPxRemaining = 0f;
+            }
+            return mProgress < 0f ? handoffProgress : -handoffProgress;
+        }
+
+        private void clearInterruptedEdgeDragHandoff() {
+            mInterruptedEdgeDragActive = false;
+            mInterruptedEdgeDragProgressRemaining = 0f;
+            mInterruptedEdgeDragTravelPxRemaining = 0f;
         }
 
         private void releaseTouchVelocityTracker() {
@@ -1624,6 +1728,7 @@ public final class AliceTabStackHelper {
         void onUserInteractionEnded() {
             mEdgeDragOverscrollAllowed = false;
             mUserInteractionActive = false;
+            clearInterruptedEdgeDragHandoff();
             snapToNearestCard();
         }
 
@@ -3493,6 +3598,9 @@ sed -i '/^    public void setInitialScrollIndexOffset() {$/,/^    }$/c\
 sed -i '/^    public boolean dispatchTouchEvent(MotionEvent e) {$/,/^    }$/c\
     // Alice patch start 0036\
     public boolean dispatchTouchEvent(MotionEvent e) {\
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {\
+            AliceTabStackHelper.stopEdgeMotionForTouchDown(this);\
+        }\
         if (mBlockTouchInput) return true;\
         boolean predictiveSnap = AliceTabStackHelper.onStackPreTouch(this, e);\
         boolean handled = super.dispatchTouchEvent(e);\
