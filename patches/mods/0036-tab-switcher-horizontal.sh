@@ -116,6 +116,9 @@ public final class AliceTabStackHelper {
     /** 卡片高度 = 去掉浏览器顶部/底部控制栏后的可用高度 × 这个比例。 */
     public static final float CARD_HEIGHT_FRACTION = 0.85f;
 
+    /** 普通窗口在底部工具栏 hairline 上方只保留半程避让。 */
+    private static final float HAIRLINE_AVOIDANCE_FRACTION = 0.5f;
+
     /** 拖动一张卡片所需的位移。 */
     private static final float SCROLL_STEP_FRACTION = 0.5f;
 
@@ -337,10 +340,23 @@ public final class AliceTabStackHelper {
             int[] toolbarLocation = new int[2];
             recyclerView.getLocationInWindow(recyclerLocation);
             hubToolbar.getLocationInWindow(toolbarLocation);
+            final int aliceHairlineHeightPx =
+                    recyclerView
+                            .getResources()
+                            .getDimensionPixelSize(
+                                    org.chromium.chrome.R.dimen.toolbar_hairline_height);
+            final int aliceHalfHairlineHeightPx =
+                    Math.max(
+                            0,
+                            Math.round(
+                                    aliceHairlineHeightPx
+                                            * HAIRLINE_AVOIDANCE_FRACTION));
             contentBottom =
                     Math.min(
                             contentBottom,
-                            toolbarLocation[1] - recyclerLocation[1]);
+                            toolbarLocation[1]
+                                    - recyclerLocation[1]
+                                    + aliceHalfHairlineHeightPx);
         }
         return Math.max(
                 0,
