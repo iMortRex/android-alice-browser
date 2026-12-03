@@ -182,6 +182,9 @@ public final class AliceTabStackHelper {
     /** 松手速度换算惯性距离的时间窗口。 */
     private static final float SNAP_PROJECTION_TIME_MS = 280f;
 
+    /** 首尾回弹检测使用的较短投影窗口，避免把实际停在边界内的惯性误判为回弹。 */
+    private static final float EDGE_BOUNCE_PROJECTION_TIME_MS = 140f;
+
     /** 回弹被触摸打断后，使用这段反向拖动距离收回剩余外扩。 */
     private static final float INTERRUPTED_EDGE_HANDOFF_DRAG_DP = 24f;
 
@@ -2111,6 +2114,12 @@ public final class AliceTabStackHelper {
                     speedPxPerMs * SNAP_PROJECTION_TIME_MS / stepPx;
             final float projectedProgress =
                     mProgress + direction * projectedSteps;
+            final float edgeBounceProjectedProgress =
+                    mProgress
+                            + direction
+                                    * speedPxPerMs
+                                    * EDGE_BOUNCE_PROJECTION_TIME_MS
+                                    / stepPx;
             final int edgeTarget =
                     Math.max(
                             0,
@@ -2122,8 +2131,8 @@ public final class AliceTabStackHelper {
                     edgeTarget == itemCount - 1 && velocityX < 0f;
             final float edgeOvershootProgress =
                     movingPastFirst
-                            ? -projectedProgress
-                            : projectedProgress - (itemCount - 1f);
+                            ? -edgeBounceProjectedProgress
+                            : edgeBounceProjectedProgress - (itemCount - 1f);
             mEdgeBounceRequested =
                     (movingPastFirst || movingPastLast)
                             && edgeOvershootProgress
