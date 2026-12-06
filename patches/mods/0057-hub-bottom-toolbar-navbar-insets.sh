@@ -121,6 +121,28 @@ sed -i '/^        return insets\.left > 0;$/{n;a\
 }' "$path9"
 
 # 小窗中可见的底置工具栏直接贴住窗口底部，不再继承底部 chin 或导航栏层的抬升。
+# 加载条仍由 BottomControlsStacker 叠加全部下方图层，需要排除同一个 chin 偏移，
+# 才能继续贴在工具栏顶部。
+sed -i '/^        viewForLayer\.setTranslationY(layerYOffset);$/i\
+        // Alice patch start 0057\
+        if (layer == mProgressBarLayer\
+                \&\& mCurrentPosition.get() == ControlsPosition.BOTTOM\
+                \&\& mLayerVisibility == LayerVisibility.VISIBLE\
+                \&\& !mIsOmniboxFocusedSupplier.get()\
+                \&\& !mKeyboardVisibilityDelegate.isKeyboardShowing(\
+                        mControlContainer.getView())\
+                \&\& !FullscreenManager.FullscreenTransitionState\
+                        .isPersistentFullscreen()\
+                \&\& !FullscreenManager.FullscreenTransitionState\
+                        .isExitingFullscreen()\
+                \&\& org.chromium.ui.UiUtils.isInMultiWindowOrNarrowWindow(\
+                        org.chromium.base.ContextUtils.activityFromContext(\
+                                mControlContainer.getView().getContext()))) {\
+            layerYOffset += chinHeight;\
+        }\
+        // Alice patch end 0057\
+' "$path8"
+
 sed -i '/^        viewForLayer\.setTranslationY(layerYOffset);$/i\
         // Alice patch start 0057\
         if (layer == mBottomToolbarLayer\
