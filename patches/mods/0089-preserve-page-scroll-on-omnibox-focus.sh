@@ -6,8 +6,7 @@ set -e
 path1="content/public/android/java/src/org/chromium/content/browser/input/ImeAdapterImpl.java"
 path2="components/embedder_support/android/java/src/org/chromium/components/embedder_support/view/ContentView.java"
 path3="content/public/android/java/src/org/chromium/content/browser/accessibility/WebContentsAccessibilityImpl.java"
-path4="chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarMediator.java"
-path5="chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java"
+path4="chrome/android/java/src/org/chromium/chrome/browser/toolbar/ToolbarManager.java"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0089' "$path1"; then
@@ -128,18 +127,11 @@ sed -i '/^    private boolean scrollToMakeNodeVisible(int virtualViewId) {$/a\
         // Alice patch end 0089\
 ' "$path3"
 
-# 搜索框退出时不自动重新聚焦网页，避免再次触发编辑框定位。
-sed -i '/^    private void focusCurrentTab() {$/a\
-        // Alice patch start 0089\
-        if (true) return;\
-        // Alice patch end 0089\
-' "$path4"
-
 sed -i '/^import org\.chromium\.components\.embedder_support\.contextmenu\.ContextMenuPopulatorFactory;$/i\
 // Alice patch start 0089\
 import org.chromium.components.embedder_support.view.ContentView;\
 // Alice patch end 0089\
-' "$path5"
+' "$path4"
 
 sed -i '/^        mIsUrlBarFocusedForSceneLayer = hasFocus;$/a\
         // Alice patch start 0089\
@@ -157,4 +149,4 @@ sed -i '/^        mIsUrlBarFocusedForSceneLayer = hasFocus;$/a\
             }\
         }\
         // Alice patch end 0089\
-' "$path5"
+' "$path4"
