@@ -234,7 +234,7 @@ sed -i '/^    private void focusCurrentTab() {$/,/^    }$/c\
     }\
 ' "$path6"
 
-sed -i '/^        mIsUrlBarFocusedForSceneLayer = hasFocus;$/a\
+sed -i '/^    public void onUrlFocusChange(boolean hasFocus) {$/a\
         // Alice patch start 0089\
         Tab aliceFocusedTab = mActivityTabProvider.get();\
         WebContents aliceFocusedWebContents =\
