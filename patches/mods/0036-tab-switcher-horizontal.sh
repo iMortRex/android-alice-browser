@@ -116,9 +116,6 @@ public final class AliceTabStackHelper {
     /** 卡片高度 = 去掉浏览器顶部/底部控制栏后的可用高度 × 这个比例。 */
     public static final float CARD_HEIGHT_FRACTION = 0.85f;
 
-    /** 普通窗口在底部工具栏 hairline 上方只保留半程避让。 */
-    private static final float HAIRLINE_AVOIDANCE_FRACTION = 0.5f;
-
     /** 拖动一张卡片所需的位移。 */
     private static final float SCROLL_STEP_FRACTION = 0.5f;
 
@@ -328,36 +325,6 @@ public final class AliceTabStackHelper {
                             .getDimensionPixelSize(
                                     org.chromium.chrome.R.dimen.toolbar_height_no_shadow);
         }
-        android.view.View hubToolbar =
-                recyclerView
-                        .getRootView()
-                        .findViewById(R.id.hub_toolbar);
-        if (reserveToolbar
-                && !aliceReserveCompactToolbar
-                && hubToolbar != null
-                && hubToolbar.getVisibility() == android.view.View.VISIBLE) {
-            int[] recyclerLocation = new int[2];
-            int[] toolbarLocation = new int[2];
-            recyclerView.getLocationInWindow(recyclerLocation);
-            hubToolbar.getLocationInWindow(toolbarLocation);
-            final int aliceHairlineHeightPx =
-                    recyclerView
-                            .getResources()
-                            .getDimensionPixelSize(
-                                    org.chromium.chrome.R.dimen.toolbar_hairline_height);
-            final int aliceHalfHairlineHeightPx =
-                    Math.max(
-                            0,
-                            Math.round(
-                                    aliceHairlineHeightPx
-                                            * HAIRLINE_AVOIDANCE_FRACTION));
-            contentBottom =
-                    Math.min(
-                            contentBottom,
-                            toolbarLocation[1]
-                                    - recyclerLocation[1]
-                                    + aliceHalfHairlineHeightPx);
-        }
         return Math.max(
                 0,
                 contentBottom - recyclerView.getPaddingTop());
@@ -444,7 +411,9 @@ public final class AliceTabStackHelper {
         }
         return Math.max(
                 0,
-                contentHeight - getVisibleBrowserControlsHeight(browserControls));
+                contentHeight
+                        - getVisibleBrowserControlsHeight(
+                                recyclerView, browserControls));
     }
 
     /** @return 卡片高度（px）：不含顶部工具栏和底部控制栏。 */
@@ -469,6 +438,16 @@ public final class AliceTabStackHelper {
                                         * CARD_HEIGHT_FRACTION));
         if (reserveToolbar) {
             cardHeightPx += getCompactCardHeightCompensationPx(recyclerView);
+            @Nullable Activity activity =
+                    org.chromium.base.ContextUtils.activityFromContext(
+                            recyclerView.getContext());
+            if (!isAliceCompactWindow(activity)) {
+                cardHeightPx +=
+                        recyclerView
+                                .getResources()
+                                .getDimensionPixelSize(
+                                        org.chromium.chrome.R.dimen.toolbar_hairline_height);
+            }
         }
         return cardHeightPx;
     }
@@ -574,13 +553,18 @@ public final class AliceTabStackHelper {
         return statusBarHeight + toolbarHeight + hairlineHeight + navigationBarHeight;
     }
 
-    /** @return 顶部和底部浏览器控制栏的总高度；缩略图比例不随 Hub 中的隐藏 offset 变化。 */
+    /** @return 当前实际占用网页高度的顶部和底部浏览器控制栏。 */
     private static int getVisibleBrowserControlsHeight(
-            BrowserControlsStateProvider browserControls) {
+            RecyclerView recyclerView, BrowserControlsStateProvider browserControls) {
         final int topControlsHeight =
                 Math.max(0, browserControls.getTopControlsHeight());
+        final int hairlineHeight =
+                recyclerView
+                        .getResources()
+                        .getDimensionPixelSize(
+                                org.chromium.chrome.R.dimen.toolbar_hairline_height);
         final int bottomControlsHeight =
-                Math.max(0, browserControls.getBottomControlsHeight());
+                Math.max(0, browserControls.getBottomControlsHeight() - hairlineHeight);
         return topControlsHeight + bottomControlsHeight;
     }
 
