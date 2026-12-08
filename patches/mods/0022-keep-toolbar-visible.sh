@@ -19,7 +19,8 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../../alice-patch-transaction.sh"
 # A0) 默认普通 NTP 滑动时，Android 工具栏保持唯一的可见工具栏。
 sed -i '/^    private @Nullable LayoutTab mToTab; \/\/ Set to mLeftTab or mRightTab or null if undetermined.$/a\
     // Alice patch start 0022\
-    private static final float ALICE_TOOLBAR_SWIPE_VERTICAL_STRETCH_PX = 8.0f;\
+    private static final float ALICE_TOOLBAR_SWIPE_CURRENT_OFFSET_PX = 0.5f;\
+    private static final float ALICE_TOOLBAR_SWIPE_TARGET_STRETCH_PX = 8.0f;\
     private boolean mAliceDisableCompositorToolbar;\
     private boolean mAliceHideControlView;\
     // Alice patch end 0022' "$path1"
@@ -101,7 +102,7 @@ sed -i '/^        super\.destroy();$/i\
         restoreAliceControlView();\
         // Alice patch end 0022' "$path1"
 
-# D) 底置工具栏横滑时，将页面内容向下拉伸 8px，覆盖工具栏顶部接缝。
+# D) 底置工具栏横滑时，当前页使用 0.5px 偏移，目标页向下拉伸 1px。
 sed -i '/^    public void update(@Nullable LayoutTab tab, boolean isLeftTab, int backgroundColor) {$/,/^    }$/c\
     // Alice patch start 0022\
     public void update(\
@@ -109,6 +110,7 @@ sed -i '/^    public void update(@Nullable LayoutTab tab, boolean isLeftTab, int
             boolean isLeftTab,\
             int backgroundColor,\
             float stretchDownHeight,\
+            float verticalOffsetPx,\
             float stretchPx) {\
         final float dpToPx = mContext.getResources().getDisplayMetrics().density;\
 \
@@ -121,10 +123,9 @@ sed -i '/^    public void update(@Nullable LayoutTab tab, boolean isLeftTab, int
                         backgroundColor,\
                         tab != null ? tab.get(LayoutTab.X) * dpToPx : 0,\
                         tab != null ? tab.get(LayoutTab.Y) * dpToPx : 0,\
-                        // Alice patch start 0022\
                         stretchDownHeight,\
+                        verticalOffsetPx,\
                         stretchPx);\
-        // Alice patch end 0022\
     }\
     // Alice patch end 0022' "$path2"
 
@@ -139,29 +140,33 @@ sed -i '/^        void updateLayer($/,/^                float y);$/c\
                 float x,\
                 float y,\
                 float stretchDownHeight,\
+                float verticalOffsetPx,\
                 float stretchPx);\
         // Alice patch end 0022' "$path2"
 
-sed -i 's|^            mSceneLayer\.update(mLeftTab, true, backgroundColor);$|            // Alice patch start 0022\n            float stretchDownHeight =\n                    mBrowserControlsVisibilityManager.getControlsPosition()\n                                    == BrowserControlsStateProvider.ControlsPosition.BOTTOM\n                            ? contentViewport.height()\n                                    * getContext().getResources().getDisplayMetrics().density\n                            : 0f;\n            float stretchPx =\n                    stretchDownHeight > 0\n                            ? ALICE_TOOLBAR_SWIPE_VERTICAL_STRETCH_PX\n                            : 0f;\n            // Alice patch end 0022\n            // Alice patch start 0022\n            mSceneLayer.update(\n                    mLeftTab, true, backgroundColor, stretchDownHeight, stretchPx);\n            // Alice patch end 0022|' "$path1"
+sed -i 's|^            mSceneLayer\.update(mLeftTab, true, backgroundColor);$|            // Alice patch start 0022\n            boolean verticalAdjustmentEnabled =\n                    mBrowserControlsVisibilityManager.getControlsPosition()\n                            == BrowserControlsStateProvider.ControlsPosition.BOTTOM;\n            float stretchDownHeight =\n                    verticalAdjustmentEnabled\n                            ? contentViewport.height()\n                                    * getContext().getResources().getDisplayMetrics().density\n                            : 0f;\n            // Alice patch end 0022\n            // Alice patch start 0022\n            boolean leftIsFromTab = mLeftTab == mFromTab;\n            mSceneLayer.update(\n                    mLeftTab,\n                    true,\n                    backgroundColor,\n                    stretchDownHeight,\n                    leftIsFromTab \&\& verticalAdjustmentEnabled\n                            ? ALICE_TOOLBAR_SWIPE_CURRENT_OFFSET_PX\n                            : 0f,\n                    !leftIsFromTab \&\& verticalAdjustmentEnabled\n                            ? ALICE_TOOLBAR_SWIPE_TARGET_STRETCH_PX\n                            : 0f);\n            // Alice patch end 0022|' "$path1"
 
-sed -i 's|^            mSceneLayer\.update(mRightTab, false, backgroundColor);$|            // Alice patch start 0022\n            mSceneLayer.update(\n                    mRightTab, false, backgroundColor, stretchDownHeight, stretchPx);\n            // Alice patch end 0022|' "$path1"
+sed -i 's|^            mSceneLayer\.update(mRightTab, false, backgroundColor);$|            // Alice patch start 0022\n            boolean rightIsFromTab = mRightTab == mFromTab;\n            mSceneLayer.update(\n                    mRightTab,\n                    false,\n                    backgroundColor,\n                    stretchDownHeight,\n                    rightIsFromTab \&\& verticalAdjustmentEnabled\n                            ? ALICE_TOOLBAR_SWIPE_CURRENT_OFFSET_PX\n                            : 0f,\n                    !rightIsFromTab \&\& verticalAdjustmentEnabled\n                            ? ALICE_TOOLBAR_SWIPE_TARGET_STRETCH_PX\n                            : 0f);\n            // Alice patch end 0022|' "$path1"
 
 sed -i '/^#include "ui\/gfx\/geometry\/size.h"$/a\
 // Alice patch start 0022\
 #include "ui/gfx/geometry/transform.h"\
 // Alice patch end 0022' "$path3"
 
-sed -i 's|^                                         float y) {$|                                         float y,\n                                         // Alice patch start 0022\n                                         float stretch_down_height,\n                                         float stretch_px) {\n  // Alice patch end 0022|' "$path3"
+sed -i 's|^                                         float y) {$|                                         float y,\n                                         // Alice patch start 0022\n                                         float stretch_down_height,\n                                         float vertical_offset_px,\n                                         float stretch_px) {\n  // Alice patch end 0022|' "$path3"
 
 sed -i '/^  content_layer->layer()->SetPosition(gfx::PointF(x, y));$/a\
   // Alice patch start 0022\
-  content_layer->layer()->SetTransformOrigin(gfx::PointF());\
   if (stretch_down_height > 0 \&\& stretch_px > 0) {\
+    content_layer->layer()->SetTransformOrigin(gfx::PointF());\
     content_layer->layer()->SetTransform(gfx::Transform::MakeScale(\
         1.0f, (stretch_down_height + stretch_px) / stretch_down_height));\
+  } else if (vertical_offset_px > 0) {\
+    content_layer->layer()->SetTransform(\
+        gfx::Transform::MakeTranslation(0, vertical_offset_px));\
   } else {\
     content_layer->layer()->SetTransform(gfx::Transform());\
   }\
   // Alice patch end 0022' "$path3"
 
-sed -i 's|^                   float y);$|                   float y,\n                   // Alice patch start 0022\n                   float stretch_down_height,\n                   float stretch_px);\n  // Alice patch end 0022|' "$path4"
+sed -i 's|^                   float y);$|                   float y,\n                   // Alice patch start 0022\n                   float stretch_down_height,\n                   float vertical_offset_px,\n                   float stretch_px);\n  // Alice patch end 0022|' "$path4"
