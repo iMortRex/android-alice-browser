@@ -176,40 +176,19 @@ sed -i '/^                        mShrinkExpandImageView\.resetKeepingBitmap(ani
                         mShrinkExpandImageView.resetKeepingBitmap(aliceEndRect);\
                         // Alice patch end 0068' "$path3"
 
-# 横向预览始终按当前 Bitmap 的真实纵横比缩放，避免加载中的占位图污染动画比例。
+# 横向预览沿用卡片 ThumbnailView 的缩放规则：等比填满视口后顶部居中对齐。
+# 不要单独按宽度缩放，否则图片较扁时会露出卡片会裁掉的工具栏 hairline 区域。
+# 进入标签管理页时保持预览顶边不动，只把纵向缩放向下延展 3 个屏幕像素。
 sed -i '/^        final float scale = (float) currentRectWidth \/ bitmapWidth;$/c\
         // Alice patch start 0068\
         float imageScaleX = (float) currentRectWidth / bitmapWidth;\
         float imageScaleY = imageScaleX;\
         if (HubAnimationConstants.isAliceHorizontalStyle()) {\
-            float cardImageAspectRatio = (float) bitmap.getHeight() / bitmapWidth;\
-            int cardWidth = Math.min(mInitialRect.width(), mFinalRect.width());\
-            int viewportWidth = Math.max(mInitialRect.width(), mFinalRect.width());\
-            float expansionFraction =\
-                    viewportWidth > cardWidth\
-                            ? (float) (currentRectWidth - cardWidth)\
-                                    / (viewportWidth - cardWidth)\
-                            : 1f;\
-            float cardAspectWeight =\
-                    1f - Math.max(0f, Math.min(1f, expansionFraction));\
-            float cardImageWidth =\
+            imageScaleX =\
                     Math.max(\
-                            currentRectWidth,\
-                            currentRectHeight / cardImageAspectRatio);\
-            float naturalImageHeight =\
-                    (float) currentRectWidth * bitmap.getHeight() / bitmapWidth;\
-            float cardImageHeight =\
-                    Math.max(\
-                            naturalImageHeight,\
-                            cardImageWidth * cardImageAspectRatio - 1f);\
-            float imageWidth =\
-                    currentRectWidth\
-                            + (cardImageWidth - currentRectWidth) * cardAspectWeight;\
-            float imageHeight =\
-                    naturalImageHeight\
-                            + (cardImageHeight - naturalImageHeight) * cardAspectWeight;\
-            imageScaleX = imageWidth / bitmapWidth;\
-            imageScaleY = imageHeight / bitmap.getHeight();\
+                            (float) currentRectWidth / bitmapWidth,\
+                            (float) currentRectHeight / bitmap.getHeight());\
+            imageScaleY = imageScaleX;\
         }\
         // Alice patch end 0068' "$path4"
 
@@ -217,4 +196,48 @@ sed -i '/^        final float xFactor = scale \/ scaleX;$/,/^        final float
         // Alice patch start 0068\
         final float xFactor = imageScaleX / scaleX;\
         final float yFactor = imageScaleY / scaleY;\
+        // Alice patch end 0068' "$path4"
+
+# 只有进入标签管理页的收缩动画使用向下拉伸，返回标签页时保持原尺寸。
+sed -i '/^    private @Nullable Size mThumbnailSize;$/a\
+    // Alice patch start 0068\
+    private boolean mAliceStretchBottom;\
+\
+    public void setAliceStretchBottom(boolean stretchBottom) {\
+        mAliceStretchBottom = stretchBottom;\
+    }\
+    // Alice patch end 0068' "$path4"
+
+sed -i '/^        mShrinkExpandAnimator\.setThumbnailSizeForOffset(animationData\.getThumbnailSize());$/i\
+        // Alice patch start 0068\
+        mShrinkExpandAnimator.setAliceStretchBottom(\
+                isShrink \&\& HubAnimationConstants.isAliceHorizontalStyle());\
+        // Alice patch end 0068\
+' "$path3"
+
+# 收缩进入标签管理页时保持顶边锚定，仅把预览视图的底边向下拉伸 3px。
+sed -i '/^        final float scaleY = (float) currentRectHeight \/ initialRectHeight;$/a\
+        // Alice patch start 0068\
+        float alicePreviewScaleY = scaleY;\
+        if (mAliceStretchBottom\
+                \&\& currentRectHeight > 0) {\
+            alicePreviewScaleY =\
+                    scaleY * (currentRectHeight + 3f) / currentRectHeight;\
+        }\
+        // Alice patch end 0068' "$path4"
+
+sed -i '/^        mView\.setScaleY(scaleY);$/c\
+        // Alice patch start 0068\
+        mView.setScaleY(alicePreviewScaleY);\
+        // Alice patch end 0068' "$path4"
+
+sed -i '/^        mView\.setTranslationY($/,/^                        - Math\.round(mInitialRect\.top + (1\.0 - scaleY) \* initialRectHeight \/ 2\.0));$/c\
+        // Alice patch start 0068\
+        mView.setTranslationY(\
+                (float) rect.top\
+                        - Math.round(\
+                                mInitialRect.top\
+                                        + (1.0 - alicePreviewScaleY)\
+                                                * initialRectHeight\
+                                                / 2.0));\
         // Alice patch end 0068' "$path4"
