@@ -178,7 +178,7 @@ sed -i '/^                        mShrinkExpandImageView\.resetKeepingBitmap(ani
 
 # 横向预览沿用卡片 ThumbnailView 的缩放规则：等比填满视口后顶部居中对齐。
 # 不要单独按宽度缩放，否则图片较扁时会露出卡片会裁掉的工具栏 hairline 区域。
-# 进入标签管理页时保持预览顶边不动，只把纵向缩放向下延展 3 个屏幕像素。
+# 进入标签管理页时保持预览顶边不动，只把纵向缩放向下延展 0 个屏幕像素。
 sed -i '/^        final float scale = (float) currentRectWidth \/ bitmapWidth;$/c\
         // Alice patch start 0068\
         float imageScaleX = (float) currentRectWidth / bitmapWidth;\
@@ -222,7 +222,7 @@ sed -i '/^        final float scaleY = (float) currentRectHeight \/ initialRectH
         if (mAliceStretchBottom\
                 \&\& currentRectHeight > 0) {\
             alicePreviewScaleY =\
-                    scaleY * (currentRectHeight + 3f) / currentRectHeight;\
+                    scaleY * (currentRectHeight + 0f) / currentRectHeight;\
         }\
         // Alice patch end 0068' "$path4"
 

@@ -132,9 +132,12 @@ sed -i '/^    \/\*\* Controls the visibility of scrim overlay\. \*\/$/i\
         }\
         if (aliceScrim == null || aliceScrim.getVisibility() == View.GONE) return;\
 \
-        View aliceToolbar = ((Activity) mContext).findViewById(R.id.toolbar);\
-        if (aliceToolbar == null || aliceToolbar.getVisibility() != View.VISIBLE) return;\
-        aliceToolbar.getLocationInWindow(mAliceScrimToolbarLocation);\
+        View aliceSearchBox = ((Activity) mContext).findViewById(R.id.location_bar);\
+        if (aliceSearchBox == null) {\
+            aliceSearchBox = ((Activity) mContext).findViewById(R.id.toolbar);\
+        }\
+        if (aliceSearchBox == null || aliceSearchBox.getVisibility() != View.VISIBLE) return;\
+        aliceSearchBox.getLocationInWindow(mAliceScrimToolbarLocation);\
         aliceScrim.getLocationInWindow(mAliceScrimViewLocation);\
         int aliceScrimBottom =\
                 mAliceScrimViewLocation[1] + aliceScrim.getHeight();\
@@ -158,12 +161,37 @@ sed -i '/^    \/\*\* Controls the visibility of scrim overlay\. \*\/$/i\
     }\
     // Alice patch end 0058\
 \
-    private void updateScrimBottomMargin(int bottomMargin) {\
+    private void updateScrimBottomMargin(int ignoredBottomMargin) {\
         // Alice patch start 0058\
+        if (!isBottomToolbarActive() || !(mContext instanceof Activity)) {\
+            mScrimModel.set(ScrimProperties.BOTTOM_MARGIN, 0);\
+            return;\
+        }\
+        View aliceSearchBox =\
+                ((Activity) mContext).findViewById(R.id.location_bar);\
+        @Nullable View aliceScrim = mOmniboxScrimView;\
+        if (aliceScrim == null \&\& aliceSearchBox != null) {\
+            aliceScrim = findAliceScrimView(aliceSearchBox.getRootView());\
+            mOmniboxScrimView = aliceScrim;\
+        }\
+        if (aliceSearchBox == null\
+                || aliceScrim == null\
+                || !(aliceScrim.getParent() instanceof View aliceScrimParent)) {\
+            mScrimModel.set(ScrimProperties.BOTTOM_MARGIN, 0);\
+            return;\
+        }\
+        aliceSearchBox.getLocationInWindow(mImeBoundaryPosition);\
+        aliceScrimParent.getLocationInWindow(mScrimParentPosition);\
+        int aliceScrimBottom =\
+                Math.max(\
+                        0,\
+                        Math.min(\
+                                aliceScrimParent.getHeight(),\
+                                mImeBoundaryPosition[1] - mScrimParentPosition[1]));\
         int aliceBottomMargin =\
-                isBottomToolbarActive() ? 0 : Math.max(0, bottomMargin);\
-        // Alice patch end 0058\
+                Math.max(0, aliceScrimParent.getHeight() - aliceScrimBottom);\
         mScrimModel.set(ScrimProperties.BOTTOM_MARGIN, aliceBottomMargin);\
+        // Alice patch end 0058\
     }\
     // Alice patch end 0058\
 ' "$path1"

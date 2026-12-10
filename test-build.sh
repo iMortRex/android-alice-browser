@@ -65,7 +65,8 @@ fi
 export PATH=$CHROMIUM/third_party/jdk/current/bin/:$PATH
 export ANDROID_HOME=$CHROMIUM/third_party/android_sdk/public
 
-VERSION=$(grep -m1 -o '[0-9]\+\(\.[0-9]\+\)\{3\}' "$SCRIPT_DIR/vanadium/args.gn")
+source "$CHROMIUM/chrome/VERSION"
+VERSION="$MAJOR.$MINOR.$BUILD.$PATCH"
 mkdir -p out/Test
 SIGNED_APK="out/Test/test-$VERSION-arm64-v8a.apk"
 sign_apk "$APK" "$SIGNED_APK"
@@ -75,8 +76,8 @@ APK="$CHROMIUM/$SIGNED_APK"
 echo "=== 编译成功 ==="
 echo $(date +"%Y-%m-%d %H:%M:%S")
 echo "手动安装指令:"
-echo "adb.exe install -r "$APK""
+echo "adb.exe -d install -r "$APK""
 echo "正在安装"
-adb.exe install -r "$APK"
+adb.exe -d install -r "$APK"
 echo "安装完成"
 play_sound "/mnt/c/Windows/Media/Windows Unlock.wav"

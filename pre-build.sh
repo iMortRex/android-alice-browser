@@ -37,8 +37,8 @@ fi
 echo "=== 恢复工作区 ==="
 "$SCRIPT_DIR/restore-paths.sh" --all alice-state-00
 
-export VERSION=$(grep -m1 -o '[0-9]\+\(\.[0-9]\+\)\{3\}' \
-    "$SCRIPT_DIR/vanadium/args.gn")
+source "$CHROMIUM/chrome/VERSION"
+export VERSION="$MAJOR.$MINOR.$BUILD.$PATCH"
 # 应用 patch.sh
 # if [ -f "$SCRIPT_DIR/common.sh" ]; then
 #     echo "=== 应用 common.sh ==="
@@ -123,7 +123,10 @@ if [ -f "$APK" ]; then
     echo "=== 编译成功 ==="
     echo $(date +"%Y-%m-%d %H:%M:%S")
     echo "手动安装指令:"
-    echo "adb.exe install -r $APK"
+    echo "adb.exe -d install -r $APK"
+    echo "正在安装"
+    adb.exe -d install -r "$APK"
+    echo "安装完成"
 else
     echo "编译失败：找不到 APK"
     exit 1

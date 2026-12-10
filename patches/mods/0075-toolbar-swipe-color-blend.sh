@@ -26,6 +26,11 @@ sed -i '/^    public void setToolbarColorsForSwipe($/,/^    }$/ s|^        updat
         // Alice patch end 0075|' "$path5"
 
 # 补充颜色混合和主题色计算 import。
+sed -i '/^import android\.view\.ViewGroup;$/a\
+// Alice patch start 0075\
+import androidx.annotation.ColorInt;\
+// Alice patch end 0075' "$path1"
+
 sed -i '/^import android\.content\.Context;$/i\
 // Alice patch start 0075\
 import android.app.Activity;\
@@ -61,6 +66,7 @@ sed -i '/^    private final @Nullable View mControlView;$/a\
     private int mAliceSwipeEndToolbarColor;\
     private int mAliceSwipeStartLocationBarColor;\
     private int mAliceSwipeEndLocationBarColor;\
+    private @Nullable View mAliceNavigationBarBackground;\
     // Alice patch end 0075' "$path1"
 
 # 保存横滑颜色更新所需的容器和主题色提供者。
@@ -122,6 +128,22 @@ sed -i '/^        List<Integer> visibleTabs = new ArrayList<>();$/i\
 # 增加按滑动进度混合颜色的方法。
 sed -i '/^    public void swipeUpdated(long time, float x, float y, float dx, float dy, float tx, float ty) {$/i\
     // Alice patch start 0075\
+    private void updateAliceNavigationBarBackground(@ColorInt int color) {\
+        if (mControlContainer == null) return;\
+        View aliceNavigationBar = mAliceNavigationBarBackground;\
+        if (aliceNavigationBar == null || !aliceNavigationBar.isAttachedToWindow()) {\
+            aliceNavigationBar =\
+                    mControlContainer\
+                            .getView()\
+                            .getRootView()\
+                            .findViewWithTag("alice_navigation_bar_background");\
+            mAliceNavigationBarBackground = aliceNavigationBar;\
+        }\
+        if (aliceNavigationBar != null) {\
+            aliceNavigationBar.setBackgroundColor(color);\
+        }\
+    }\
+\
     private void updateAliceToolbarThemeColor(float progress) {\
         if (!mAliceSwipeThemeEnabled || mControlContainer == null) return;\
         float clampedProgress = MathUtils.clamp(progress, 0f, 1f);\
@@ -136,6 +158,7 @@ sed -i '/^    public void swipeUpdated(long time, float x, float y, float dx, fl
                         mAliceSwipeEndLocationBarColor,\
                         clampedProgress);\
         mControlContainer.setToolbarColorsForSwipe(toolbarColor, locationBarColor);\
+        updateAliceNavigationBarBackground(toolbarColor);\
         @Nullable Activity activity = ContextUtils.activityFromContext(getContext());\
         if (activity != null) {\
             StatusBarColorController.AliceStatusBarColorTransitionController controller =\

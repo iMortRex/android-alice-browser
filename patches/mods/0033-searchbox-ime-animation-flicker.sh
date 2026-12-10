@@ -678,6 +678,7 @@ sed -i '/^    private void updateControlContainerHeight(int height) {$/,/^    }$
         }\
         if (mNavigationBarBackground == null) {\
             View aliceBackground = new View(aliceContainer.getContext());\
+            aliceBackground.setTag("alice_navigation_bar_background");\
             aliceBackground.setClickable(false);\
             aliceBackground.setFocusable(false);\
             aliceBackground.setImportantForAccessibility(\
@@ -1017,13 +1018,12 @@ sed -i '/^        mTabStripHeightSupplier\.addSyncObserverAndPostIfNonNull(mTabS
                             View aliceBoundary = mImeBoundaryView;\
                             if (aliceBoundary == null) return true;\
                             boolean aliceBottomToolbar = isBottomToolbarActive();\
-                            aliceBoundary.getLocationInWindow(mImeBoundaryPosition);\
                             View aliceRoot = aliceBoundary.getRootView();\
+                            View aliceSearchBox = aliceRoot.findViewById(R.id.location_bar);\
+                            if (aliceSearchBox == null) aliceSearchBox = aliceBoundary;\
+                            aliceSearchBox.getLocationInWindow(mImeBoundaryPosition);\
                             if (mScrimModel.get(ScrimProperties.TOP_MARGIN) != 0) {\
                                 mScrimModel.set(ScrimProperties.TOP_MARGIN, 0);\
-                            }\
-                            if (mScrimModel.get(ScrimProperties.BOTTOM_MARGIN) != 0) {\
-                                mScrimModel.set(ScrimProperties.BOTTOM_MARGIN, 0);\
                             }\
                             @Nullable View aliceScrim = mOmniboxScrimView;\
                             if (aliceScrim == null || aliceScrim.getParent() == null) {\
@@ -1033,14 +1033,6 @@ sed -i '/^        mTabStripHeightSupplier\.addSyncObserverAndPostIfNonNull(mTabS
                             if (aliceScrim != null\
                                     \&\& aliceScrim.getParent() instanceof View) {\
                                 View aliceScrimParent = (View) aliceScrim.getParent();\
-                                if (aliceScrim.getLayoutParams()\
-                                        instanceof ViewGroup.MarginLayoutParams) {\
-                                    ViewGroup.MarginLayoutParams aliceScrimParams =\
-                                            (ViewGroup.MarginLayoutParams)\
-                                                    aliceScrim.getLayoutParams();\
-                                    aliceScrimParams.topMargin = 0;\
-                                    aliceScrimParams.bottomMargin = 0;\
-                                }\
                                 aliceScrimParent.getLocationInWindow(mScrimParentPosition);\
                                 int aliceScrimBottom =\
                                         aliceBottomToolbar\
@@ -1051,12 +1043,14 @@ sed -i '/^        mTabStripHeightSupplier\.addSyncObserverAndPostIfNonNull(mTabS
                                                                 mImeBoundaryPosition[1]\
                                                                         - mScrimParentPosition[1]))\
                                                 : aliceScrimParent.getHeight();\
-                                if (aliceScrim.getBottom() != aliceScrimBottom) {\
-                                    aliceScrim.layout(\
-                                            aliceScrim.getLeft(),\
-                                            aliceScrim.getTop(),\
-                                            aliceScrim.getRight(),\
-                                            aliceScrimBottom);\
+                                int aliceBottomMargin =\
+                                        Math.max(\
+                                                0,\
+                                                aliceScrimParent.getHeight() - aliceScrimBottom);\
+                                if (mScrimModel.get(ScrimProperties.BOTTOM_MARGIN)\
+                                        != aliceBottomMargin) {\
+                                    mScrimModel.set(\
+                                            ScrimProperties.BOTTOM_MARGIN, aliceBottomMargin);\
                                 }\
                             }\
                             return true;\
@@ -1126,7 +1120,11 @@ sed -i '/^    private final BottomControlsStacker mBottomControlsStacker;$/a\
                     mCurrentImeAnimationHeight = -1;\
                     if (mContext instanceof Activity) {\
                         View aliceBoundary =\
-                                ((Activity) mContext).findViewById(R.id.control_container);\
+                                ((Activity) mContext).findViewById(R.id.location_bar);\
+                        if (aliceBoundary == null) {\
+                            aliceBoundary =\
+                                    ((Activity) mContext).findViewById(R.id.control_container);\
+                        }\
                         if (aliceBoundary != null) {\
                             aliceBoundary.postOnAnimation(\
                                     LocationBarFocusScrimHandler.this::updateScrimBottomMargin);\
