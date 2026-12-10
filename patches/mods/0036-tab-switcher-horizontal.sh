@@ -428,27 +428,25 @@ public final class AliceTabStackHelper {
             RecyclerView recyclerView,
             BrowserControlsStateProvider browserControls,
             boolean reserveToolbar) {
-        int cardHeightPx =
-                Math.max(
-                        1,
-                        Math.round(
-                                getCardAreaHeight(
-                                                recyclerView,
-                                                browserControls,
-                                                reserveToolbar)
-                                        * CARD_HEIGHT_FRACTION));
+        float cardHeight =
+                getCardAreaHeight(recyclerView, browserControls, reserveToolbar)
+                        * CARD_HEIGHT_FRACTION;
         if (reserveToolbar) {
-            cardHeightPx += getCompactCardHeightCompensationPx(recyclerView);
             @Nullable Activity activity =
                     org.chromium.base.ContextUtils.activityFromContext(
                             recyclerView.getContext());
             if (!isAliceCompactWindow(activity)) {
-                cardHeightPx +=
+                final int hairlineHeightPx =
                         recyclerView
                                 .getResources()
                                 .getDimensionPixelSize(
                                         org.chromium.chrome.R.dimen.toolbar_hairline_height);
+                cardHeight += hairlineHeightPx * 0.5f;
             }
+        }
+        int cardHeightPx = Math.max(1, Math.round(cardHeight));
+        if (reserveToolbar) {
+            cardHeightPx += getCompactCardHeightCompensationPx(recyclerView);
         }
         return cardHeightPx;
     }

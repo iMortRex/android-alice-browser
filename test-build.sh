@@ -3,9 +3,25 @@ set -e
 
 # ---------- 音效 ----------
 play_sound() {
+    if [ -z "${PULSE_SERVER:-}" ] && [ -S /mnt/wslg/PulseServer ]; then
+        export PULSE_SERVER=unix:/mnt/wslg/PulseServer
+    fi
     pactl set-sink-volume @DEFAULT_SINK@ 200% 2>/dev/null || true
-    paplay "$1" 2>/dev/null || true
+    if paplay "$1" 2>/dev/null; then
+        pactl set-sink-volume @DEFAULT_SINK@ 100% 2>/dev/null || true
+        return 0
+    fi
     pactl set-sink-volume @DEFAULT_SINK@ 100% 2>/dev/null || true
+
+    local windows_sound
+    if command -v powershell.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; then
+        windows_sound=$(wslpath -w "$1" 2>/dev/null) || windows_sound=""
+        if [ -n "$windows_sound" ] && ALICE_SOUND_FILE="$windows_sound" \
+            powershell.exe -NoProfile -NonInteractive -Command \
+            '$player = New-Object System.Media.SoundPlayer $env:ALICE_SOUND_FILE; $player.PlaySync()'; then
+            return 0
+        fi
+    fi
 }
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
