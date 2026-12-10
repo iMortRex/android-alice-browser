@@ -23,7 +23,7 @@ sed -i '/^    private int getNavigationBarHeight() {$/,/^    }$/ s|^        \/\/
         if (aliceNavigationBarVisibilityInsets != null\
                 \&\& !aliceNavigationBarVisibilityInsets.isVisible(\
                         WindowInsetsCompat.Type.navigationBars())\
-                \&\& !mKeyboardVisibilityDelegate.isKeyboardShowing(aliceRoot)\
+                \&\& !mKeyboardVisibilityDelegate.isKeyboardObscuring(aliceRoot)\
                 \&\& !FullscreenManager.FullscreenTransitionState\
                         .isExitingFullscreen()) {\
             return 0;\

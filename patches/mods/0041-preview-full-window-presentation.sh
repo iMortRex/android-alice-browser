@@ -194,7 +194,7 @@ sed -i '/^        boolean aliceVisible =$/,/^                                   
                                         .isExitingFullscreen()\
                                 || mLayerVisibility != LayerVisibility.HIDDEN\
                                 || mIsImeAnimationRunning\
-                                || mKeyboardVisibilityDelegate.isKeyboardShowing(\
+                                || mKeyboardVisibilityDelegate.isKeyboardObscuring(\
                                         aliceControlContainer));\
         // Alice patch end 0041' "$path6"
 
@@ -341,7 +341,7 @@ sed -i '/^    private InsetObserver mInsetObserver;$/a\
                     boolean keyboardShowing =\
                             mKeyboardVisibilityDelegate != null\
                                     ? mKeyboardVisibilityDelegate\
-                                            .isKeyboardShowing(\
+                                            .isKeyboardObscuring(\
                                                     mView)\
                                     : isKeyboardShowing();\
                     if (keyboardShowing) {\
@@ -384,14 +384,18 @@ sed -i '/^        mInsetObserver = insetObserver;$/a\
         mInsetObserver.addObserver(mImeResetObserver);\
         // Alice patch end 0041' "$path7"
 
-# Alice: the fake navigation bar height tracks the edge-to-edge inset.
-sed -i '/^        if (!bottomMarginChanged) return;$/i\
-// Alice patch start 0041\
-        // Alice: the fake navigation bar tracks the edge-to-edge inset, which is\
-        // zero unless the preview is covering the bottom controls.\
+# Alice: the fake navigation bar height tracks the bottom margin after the
+# mediator relocation. Applying the container margin is the current equivalent
+# of the old bottomMarginChanged hook.
+sed -i '/^    private void applyContainerBottomMargin(@Px int bottomMargin) {$/,/^    }$/c\
+    // Alice patch start 0041\
+    private void applyContainerBottomMargin(@Px int bottomMargin) {\
+        MarginLayoutParams layoutParams = (MarginLayoutParams) mSheetContainer.getLayoutParams();\
+        layoutParams.bottomMargin = bottomMargin;\
+        mSheetContainer.setLayoutParams(layoutParams);\
         updateAliceNavBarHeight();\
-// Alice patch end 0041\
-' "$path7"
+    }\
+    // Alice patch end 0041' "$path7"
 
 # Alice: restore the edge-to-edge drawing state immediately on fullscreen exit;
 # the inset event that re-enables it arrives a moment late, which briefly left
@@ -770,7 +774,16 @@ sed -i '/^        mModel\.set(BottomSheetProperties\.CONTAINER_TOUCH_ENABLED, st
                 state != SheetState.SCROLLING || fullWindowContent);\
         // Alice patch end 0041' "$path8"
 
-sed -i '/^    private void updateViewport(@Px int e2eBottomInset) {$/i\
+sed -i '/^        mVisibleViewportRect\.set(displayFrame);$/a\
+        // Alice patch start 0041\
+        if (mSheetContent != null\
+                \&\& mSheetContent.shouldUseFullWindowPresentation()) {\
+            mVisibleViewportRect.bottom = Math.max(0, mVisibleViewportRect.bottom);\
+            return;\
+        }\
+        // Alice patch end 0041' "$path8"
+
+sed -i '/^    private void updateViewport() {$/i\
     // Alice patch start 0041\
     private boolean shouldFollowImeForSheetPosition() {\
         BottomSheetContent content = getCurrentSheetContent();\
@@ -782,28 +795,36 @@ sed -i '/^    private void updateViewport(@Px int e2eBottomInset) {$/i\
 
 # Alice: the full-window preview owns the IME crop animation, so the visible
 # viewport must not shrink underneath it while the keyboard is moving.
-sed -i '/^        decorView\.getWindowVisibleDisplayFrame(mVisibleViewportRect);$/a\
+sed -i '/^    private void updateViewport() {$/,/^    }$/c\
         // Alice patch start 0041\
+    private void updateViewport() {\
+        assert mWindow != null;\
+\
+        View decorView = mWindow.getDecorView();\
         if (shouldFollowImeForSheetPosition()) {\
-            mVisibleViewportRect.bottom =\
+            decorView.getWindowVisibleDisplayFrame(mTmpDisplayFrame);\
+            int viewportBottom =\
                     decorView.getBottom()\
                             - ((isKeyboardShowing() || mFullWindowImeAnimationRunning)\
                                     ? 0\
-                                    : e2eBottomInset);\
+                                    : getAliceNavigationBarInset());\
+            mTmpDisplayFrame.bottom =\
+                    Math.max(0, viewportBottom);\
+            mMediator.updateViewportFromDisplayFrame(\
+                    mTmpDisplayFrame, decorView.getBottom());\
             return;\
         }\
-        // Alice patch end 0041' "$path7"
-
-sed -i '/^        bottomInset = Math\.min(bottomInset, decorHeight);$/i\
-        // Alice patch start 0041\
-        if (shouldFollowImeForSheetPosition()) {\
-            bottomInset =\
-                    (isKeyboardShowing() || mFullWindowImeAnimationRunning)\
-                            ? 0\
-                            : e2eBottomInset;\
+        WindowInsetsCompat insets = mInsetObserver.getLastRawWindowInsets();\
+        if (insets == null) {\
+            decorView.getWindowVisibleDisplayFrame(mTmpDisplayFrame);\
+            mMediator.updateViewportFromDisplayFrame(\
+                    mTmpDisplayFrame, decorView.getBottom());\
+            return;\
         }\
+        mMediator.updateViewportFromWindowInsets(\
+                insets, decorView.getWidth(), decorView.getHeight());\
         // Alice patch end 0041\
-' "$path7"
+    }' "$path7"
 
 sed -i '/^    private boolean isFullHeightWrapContent() {$/,/^    }$/c\
     // Alice patch start 0041\
@@ -815,21 +836,24 @@ sed -i '/^    private boolean isFullHeightWrapContent() {$/,/^    }$/c\
     }\
     // Alice patch end 0041' "$path7"
 
-sed -i '/^        if (isFullHeightWrapContent() \&\& state == SheetState\.FULL) {$/i\
-        // Alice patch start 0041\
+sed -i '/^    float getSheetHeightForState(@SheetState int state) {$/,/^    }$/c\
+    // Alice patch start 0041\
+    float getSheetHeightForState(@SheetState int state) {\
         BottomSheetContent content = getCurrentSheetContent();\
         if (content != null\
                 \&\& content.shouldUseFullWindowPresentation()\
                 \&\& state == SheetState.FULL) {\
             return getFullWindowPreviewHeight();\
         }\
-        // Alice patch end 0041' "$path7"
+        return getRatioForState(state) * getMaxSheetHeight();\
+    }\
+    // Alice patch end 0041' "$path7"
 
-# getFullRatio() must agree with the FULL height override above. The preview content
-# reports WRAP_CONTENT, which would otherwise be returned as a negative ratio and make
+# getFullRatio() must agree with the FULL height override. The preview content reports
+# WRAP_CONTENT, which would otherwise be returned as a negative ratio and make
 # getMaxOffsetPx() negative: the first swipe clamps the offset straight to 0 and the
 # preview disappears without any settle animation.
-sed -i '/^        if (mContainerHeight <= 0 || content == null) return 0;$/a\
+sed -i '/^        if (mMediator\.getSheetContainerHeight() <= 0 || content == null) return 0;$/a\
         // Alice patch start 0041\
         if (content.shouldUseFullWindowPresentation()) {\
             int maxSheetHeight = getMaxSheetHeight();\
@@ -838,16 +862,16 @@ sed -i '/^        if (mContainerHeight <= 0 || content == null) return 0;$/a\
         }\
         // Alice patch end 0041' "$path7"
 
-sed -i '/^        float translationY =$/i\
+sed -i '/^        float translationY =$/{
+N
+N
+c\
         // Alice patch start 0041\
         float effectiveOffset = mCurrentOffsetPx;\
-        // Alice: the resting inset of the preview is keyboard-independent so the\
-        // keyboard animation does not sink it before the IME branch takes over.\
         int positionBottomInset =\
                 shouldFollowImeForSheetPosition()\
                         ? getAliceNavigationBarInset()\
-                        : bottomInset;\
-\
+                        : 0;\
         if (!mRestoringFullWindowImeCrop\
                 \&\& shouldFollowImeForSheetPosition()\
                 \&\& (isKeyboardShowing() || mFullWindowImeAnimationRunning)) {\
@@ -856,7 +880,6 @@ sed -i '/^        float translationY =$/i\
                             ? mFullWindowCurrentImeInset\
                             : mInsetObserver.getSupplierForKeyboardInset().get();\
             if (imeInset > 0 || mFullWindowImeCropped) {\
-                int navigationBarInset = getAliceNavigationBarInset();\
                 if (!mFullWindowImeCropped\
                         || mFullWindowPreviewHeightBeforeIme <= 0) {\
                     mFullWindowPreviewHeightBeforeIme =\
@@ -867,7 +890,7 @@ sed -i '/^        float translationY =$/i\
                                 1,\
                                 mFullWindowPreviewHeightBeforeIme - imeInset);\
                 int croppedHeight = (int) effectiveOffset;\
-                int clipWidth = mContainerWidth;\
+                int clipWidth = mMediator.getSheetContainerWidth();\
                 // Alice: reveal the fake navigation bar progressively as the closing IME\
                 // becomes shorter than it instead of exposing the whole sheet at once.\
                 int navbarReveal =\
@@ -877,7 +900,7 @@ sed -i '/^        float translationY =$/i\
                 mView.setClipBounds(\
                         new Rect(0, 0, clipWidth, croppedHeight + navbarReveal));\
                 mFullWindowImeCropped = true;\
-                positionBottomInset = imeInset + navigationBarInset;\
+                positionBottomInset = imeInset + getAliceNavigationBarInset();\
                 updateContentContainerHeight();\
                 mMediator.setTouchEnabled(true);\
                 BottomSheetContent previewContent = getCurrentSheetContent();\
@@ -886,9 +909,16 @@ sed -i '/^        float translationY =$/i\
                 }\
             }\
         }\
-        // Alice patch end 0041\
-\
-' "$path7"
+        float translationY =\
+                shouldFollowImeForSheetPosition()\
+                        ? (mMediator.getSheetContainerHeight() - effectiveOffset)\
+                                + getOffsetFromBrowserControls()\
+                                - positionBottomInset\
+                        : mMediator.calculateSheetTranslationY(\
+                                effectiveOffset, getOffsetFromBrowserControls());\
+        translationY = Math.max(0f, translationY);\
+        // Alice patch end 0041
+}' "$path7"
 
 # Alice: navigation-bar inset helper for the full-window preview positioning above.
 # Alice: fake navigation bar below the preview window, following its animations.
@@ -903,7 +933,8 @@ sed -i '/^    private final BottomSheetView mView;$/a\
 // Alice patch end 0041\
 ' "$path7"
 
-sed -i '/^        mSheetContainer\.removeView(mView);$/i\
+sed -i '/^    public void init($/,/^    }$/{
+/^        mSheetContainer\.removeView(mView);$/i\
 // Alice patch start 0041\
         // Alice: a fake navigation bar that sits below the preview window, in the\
         // zone the content avoids, with the same background as the title bar. As a\
@@ -939,8 +970,8 @@ sed -i '/^        mSheetContainer\.removeView(mView);$/i\
                 (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {\
                     if (view.getHeight() > 0) scheduleAliceNavBarColorSample();\
                 });\
-// Alice patch end 0041\
-' "$path7"
+// Alice patch end 0041
+}' "$path7"
 
 sed -i '/^import android\.graphics\.Rect;$/a\
 // Alice patch start 0041\
@@ -999,16 +1030,6 @@ sed -i '/^            parent\.setClipChildren(!isPopup);$/c\
             // so it can sit flush with the physical screen bottom.\
             parent.setClipChildren(false);\
             // Alice patch end 0041' "$path7"
-
-sed -i '/^                        mCurrentOffsetPx,$/c\
-        // Alice patch start 0041\
-                        effectiveOffset,\
-        // Alice patch end 0041' "$path7"
-
-sed -i '/^                        bottomInset);$/c\
-        // Alice patch start 0041\
-                        positionBottomInset);\
-        // Alice patch end 0041' "$path7"
 
 # 2) BottomSheetControllerImpl：记录遮罩及参数，支持打开动画前同步显示
 sed -i '/^    private boolean mScrimVisible;$/a\
@@ -1092,11 +1113,17 @@ sed -i '/^    private void onScrimVisibilityChanged(boolean visible) {$/i\
 \
 ' "$path2"
 
-sed -i '/^        boolean shouldCover =$/,/^                        || (content != null \&\& content.coversBottomControls());$/c\
+sed -i '/^    private boolean shouldCoverBottomControls() {$/,/^    }$/c\
         // Alice patch start 0041\
+    private boolean shouldCoverBottomControls() {\
+        if (mBottomSheet == null) return false;\
+        BottomSheetContent content = mBottomSheet.getCurrentSheetContent();\
         boolean fullWindowPresentation =\
                 content != null \&\& content.shouldUseFullWindowPresentation();\
-        boolean shouldCover =\
-                (scrimVisible \&\& (mBottomSheet.isSheetOpen() || fullWindowPresentation))\
-                        || (content != null \&\& content.coversBottomControls());\
+        if (mScrimVisible\
+                \&\& (mBottomSheet.isSheetOpen() || fullWindowPresentation)) {\
+            return true;\
+        }\
+        return content != null \&\& content.coversBottomControls();\
+    }\
         // Alice patch end 0041' "$path2"

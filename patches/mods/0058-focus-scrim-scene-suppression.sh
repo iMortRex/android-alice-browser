@@ -109,7 +109,7 @@ sed -i '/^    \/\*\* Controls the visibility of scrim overlay\. \*\/$/i\
                 ((Activity) mContext).findViewById(R.id.control_container);\
         if (aliceBoundary == null\
                 || !KeyboardVisibilityDelegate.getInstance()\
-                        .isKeyboardShowing(aliceBoundary)) {\
+                        .isKeyboardObscuring(aliceBoundary)) {\
             updateScrimBottomMargin(0);\
             return;\
         }\

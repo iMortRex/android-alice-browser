@@ -45,6 +45,7 @@ path16="chrome/browser/hub/android/java/src/org/chromium/chrome/browser/hub/HubA
 path17="chrome/browser/hub/android/java/src/org/chromium/chrome/browser/hub/ShrinkExpandImageView.java"
 path18="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabGridViewBinder.java"
 path19="third_party/androidx/local_modifications/recyclerview/java/org/chromium/ui/recyclerview/widget/ItemTouchHelper2.java"
+path20="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabSwipeHandler.java"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0036' "$path1"; then
@@ -3065,7 +3066,7 @@ import android.view.animation.Interpolator;\
 // Alice patch end 0036\
 ' "$path2"
 
-sed -i '/^    private float mSwipeToDismissThreshold;$/a\
+sed -i '/^    private final @Nullable Runnable mOnDragStateChangedListener;$/a\
     // Alice patch start 0036\
     private static final float ALICE_STACK_SWIPE_THRESHOLD_DP = 300f;\
     private static final float ALICE_STACK_SWIPE_EXIT_SPEED_PX_PER_MS = 8f;\
@@ -3115,7 +3116,10 @@ sed -i '/^    public int getMovementFlags(RecyclerView recyclerView, RecyclerVie
                 swipeFlags |= ItemTouchHelper.LEFT | ItemTouchHelper.RIGHT;\
             }\
             return makeMovementFlags(\
-                    dragFlags, isSwipeable(viewHolder) ? swipeFlags : 0);\
+                    dragFlags,\
+                    mTabSwipeHandler.getSwipeFlags(viewHolder, mIsMouseInputSource) != 0\
+                            ? swipeFlags\
+                            : 0);\
         }\
         // Alice patch end 0036\
 ' "$path2"
@@ -3319,29 +3323,45 @@ sed -i '/^        super.onChildDraw(c, recyclerView, viewHolder, dX, dY, actionS
         // Alice patch end 0036\
 ' "$path2"
 
-sed -i '/^            mTabClosedListener.run($/,/^                    \/\* triggeringMotion= \*\/ null);$/c\
-            // Alice patch start 0036\
-            RecyclerView aliceSwipeRecyclerView = mRecyclerViewSupplier.get();\
-            final int aliceClosePosition =\
-                    mAliceSwipePosition != RecyclerView.NO_POSITION\
-                            ? mAliceSwipePosition\
-                            : viewHolder.getBindingAdapterPosition();\
-            Runnable aliceCloseTab =\
-                    () ->\
-                            mTabClosedListener.run(\
-                                    viewHolder.itemView,\
-                                    model.get(TabProperties.TAB_ID),\
-                                    /* triggeringMotion= */ null);\
-            if (!AliceTabStackHelper.isStackLayout(aliceSwipeRecyclerView)\
-                    || !AliceTabStackHelper.finishSwipeReplacementAndThen(\
-                            aliceSwipeRecyclerView,\
-                            aliceClosePosition,\
-                            aliceCloseTab)) {\
-                aliceCloseTab.run();\
-            }\
-            mAliceSwipePosition = RecyclerView.NO_POSITION;\
-            // Alice patch end 0036\
-' "$path2"
+sed -i '/^    public void onSwiped(RecyclerView.ViewHolder viewHolder, int i) {$/,/^    }$/c\
+    // Alice patch start 0036\
+    public void onSwiped(RecyclerView.ViewHolder viewHolder, int i) {\
+        final int aliceClosePosition =\
+                mAliceSwipePosition != RecyclerView.NO_POSITION\
+                        ? mAliceSwipePosition\
+                        : viewHolder.getBindingAdapterPosition();\
+        mTabSwipeHandler.onSwipedWithReplacement(\
+                viewHolder, mRecyclerViewSupplier.get(), aliceClosePosition);\
+        mAliceSwipePosition = RecyclerView.NO_POSITION;\
+        mActionAttempted = true;\
+    }\
+    // Alice patch end 0036' "$path2"
+
+# 上游把关闭动作移到了 TabSwipeHandler；横向样式在替换动画结束后再提交关闭。
+sed -i '/^    \/\*\* Resets threshold haptic tracking\./i\
+    // Alice patch start 0036\
+    public void onSwipedWithReplacement(\
+            RecyclerView.ViewHolder viewHolder,\
+            @Nullable RecyclerView recyclerView,\
+            int anchorPosition) {\
+        if (!(viewHolder instanceof SimpleRecyclerViewAdapter.ViewHolder simpleViewHolder)\
+                || simpleViewHolder.model == null\
+                || !simpleViewHolder.model.containsKey(TabProperties.TAB_ID)) {\
+            onSwiped(viewHolder);\
+            return;\
+        }\
+        Runnable aliceCloseTab = () -> onSwiped(viewHolder);\
+        if (!AliceTabStackHelper.isStackLayout(recyclerView)\
+                || !AliceTabStackHelper.finishSwipeReplacementAndThen(\
+                        assertNonNull(recyclerView),\
+                        anchorPosition,\
+                        aliceCloseTab)) {\
+            aliceCloseTab.run();\
+        }\
+    }\
+    // Alice patch end 0036\
+\
+' "$path20"
 
 sed -i '/^        super.clearView(recyclerView, viewHolder);$/a\
         // Alice patch start 0036\
@@ -3978,7 +3998,7 @@ sed -i '/^    private void onViewChanged(@Nullable View view) {$/,/^    }$/{
 sed -i 's|^    public void onHubLayoutDoneHiding() {$|&\n        // Alice patch start 0036\n        // 仅横向样式需要在布局流程中延后删除 HubContainerView 的子视图。\n        if (HubAnimationConstants.isAliceHorizontalStyle()\n                \&\& mHubContainerView.isInLayout()) {\n            mHubContainerView.post(this::onHubLayoutDoneHiding);\n            return;\n        }\n        HubAnimationConstants.runAlicePendingTabReorder();\n        // Alice patch end 0036|' "$path10"
 
 # ---------- 15) TabSwitcherPaneBase：仅横向样式调整预览图动画时长 ----------
-sed -i '/^    public HubLayoutAnimatorProvider createHideHubLayoutAnimatorProvider(/,/^    }$/ s|^        @ColorInt int backgroundColor = getAnimationBackgroundColor();$|        // Alice patch start 0036\n        @Nullable TabSwitcherPaneCoordinator aliceCoordinator =\n                getTabSwitcherPaneCoordinator();\n        if (aliceCoordinator != null) {\n            aliceCoordinator.triggerAliceNeighborAvoidance(tab);\n        }\n        // Alice patch end 0036\n\n        @ColorInt int backgroundColor = getAnimationBackgroundColor();|' "$path4"
+sed -i '/^    public HubLayoutAnimatorProvider createHideHubLayoutAnimatorProvider(/,/^    }$/ s|^        @ColorInt int backgroundColor = getExpandAnimationBackgroundColor(tab);$|        // Alice patch start 0036\n        @Nullable TabSwitcherPaneCoordinator aliceCoordinator =\n                getTabSwitcherPaneCoordinator();\n        if (aliceCoordinator != null) {\n            aliceCoordinator.triggerAliceNeighborAvoidance(tab);\n        }\n        // Alice patch end 0036\n\n        @ColorInt int backgroundColor = getExpandAnimationBackgroundColor(tab);|' "$path4"
 
 sed -i '/^                                    bottomMargin));$/a\
         // Alice patch start 0036\

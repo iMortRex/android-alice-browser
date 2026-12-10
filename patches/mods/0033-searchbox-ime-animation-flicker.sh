@@ -502,20 +502,20 @@ sed -i '/^        viewForLayer\.setTranslationY(layerYOffset);$/i\
                 \&\& mCurrentPosition.get() == ControlsPosition.BOTTOM\
                 \&\& mIsOmniboxFocusedSupplier.get()\
                 \&\& !mIsImeAnimationRunning\
-                \&\& !mKeyboardVisibilityDelegate.isKeyboardShowing(\
+                \&\& !mKeyboardVisibilityDelegate.isKeyboardObscuring(\
                         mControlContainer.getView())) {\
             layerYOffset = Math.min(layerYOffset, -getNavigationBarHeight());\
         }\
         if (layer == mBottomToolbarLayer\
                 \&\& mCurrentPosition.get() == ControlsPosition.BOTTOM\
-                \&\& mKeyboardVisibilityDelegate.isKeyboardShowing(\
+                \&\& mKeyboardVisibilityDelegate.isKeyboardObscuring(\
                         mControlContainer.getView())) {\
             layerYOffset = Math.min(layerYOffset, -getNavigationBarHeight());\
         }\
         if (layer == mBottomToolbarLayer\
                 \&\& mCurrentPosition.get() == ControlsPosition.BOTTOM\
                 \&\& mIsImeAnimationRunning\
-                \&\& !mKeyboardVisibilityDelegate.isKeyboardShowing(\
+                \&\& !mKeyboardVisibilityDelegate.isKeyboardObscuring(\
                         mControlContainer.getView())\
                 \&\& layerYOffset > 0) {\
             return;\
@@ -573,7 +573,7 @@ sed -i '/^    private void updateControlContainerHeight(int height) {$/,/^    }$
         }\
         if (aliceCompatInsets == null) return 0;\
         boolean aliceKeyboardShowing =\
-                mKeyboardVisibilityDelegate.isKeyboardShowing(aliceRoot);\
+                mKeyboardVisibilityDelegate.isKeyboardObscuring(aliceRoot);\
         if (!aliceCompatInsets.isVisible(WindowInsetsCompat.Type.navigationBars())\
                 \&\& !aliceKeyboardShowing) {\
             return 0;\
@@ -774,7 +774,7 @@ sed -i '/^    private void updateControlContainerHeight(int height) {$/,/^    }$
                         \&\& !mIsOmniboxFocusedSupplier.get()\
                         \&\& (mLayerVisibility != LayerVisibility.HIDDEN\
                                 || mIsImeAnimationRunning\
-                                || mKeyboardVisibilityDelegate.isKeyboardShowing(\
+                                || mKeyboardVisibilityDelegate.isKeyboardObscuring(\
                                         aliceControlContainer));\
         aliceBackground.setAlpha(mAliceTabSwitcherBackgroundAlpha);\
         aliceBackground.setVisibility(aliceVisible ? View.VISIBLE : View.INVISIBLE);\

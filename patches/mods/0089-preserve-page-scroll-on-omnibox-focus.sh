@@ -111,7 +111,6 @@ sed -i '/^    public void onWindowFocusChanged(boolean hasWindowFocus) {$/a\
 ' "$path2"
 
 sed -i '/^    public boolean onTouchEvent(MotionEvent event) {$/i\
-    @Override\
     public boolean requestRectangleOnScreen(Rect rectangle) {\
         // Alice patch start 0089\
         if (mAliceScrollLocked) return false;\
@@ -149,6 +148,7 @@ sed -i '/^    public boolean onTouchEvent(MotionEvent event) {$/i\
         return super.dispatchTouchEvent(event);\
     }\
 \
+    @Override
 ' "$path2"
 
 sed -i '$i\

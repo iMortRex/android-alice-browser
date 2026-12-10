@@ -148,7 +148,8 @@ sed -i '/^    public void cacheTabThumbnailWithCallback($/,/^    }$/c\
     // Alice patch start 0079\
     public void cacheTabThumbnailWithCallback(\
             final Tab tab, boolean returnBitmap, @Nullable Callback<@Nullable Bitmap> callback) {\
-        if (mNativeTabContentManager == 0 || !mSnapshotsEnabled) {\
+        JniUniquePtr<NativeTabContentManager> nativePtr = mNativeTabContentManager;\
+        if (nativePtr == null || !mSnapshotsEnabled) {\
             Callback.runNullSafe(callback, null);\
             return;\
         }\

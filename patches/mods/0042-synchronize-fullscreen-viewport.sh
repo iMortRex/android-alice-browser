@@ -613,7 +613,7 @@ sed -i '/^    public void shutDown() {$/,/^    }$/s|^            mBrowserControl
 
 # 进入过渡期间底部工具栏继续按 shown 状态参与 renderer viewport 计算。Android
 # 控件可以不可见，但不能让页面在系统栏/旋转完成前先向上抬头一个工具栏高度。
-sed -i '/^        \/\/ This min\/max logic is here to handle changes in the browser controls height\./i\
+sed -i '/^        if (toNonFullscreen) {$/i\
         // Alice patch start 0042\
         boolean aliceLandscapeTransition =\
                 mActivity.getResources().getConfiguration().orientation\
@@ -957,7 +957,7 @@ sed -i '/^    private void updateToolbarSceneLayerSuppression() {$/i\
     }\
     // Alice patch end 0042
 ' "$path2"
-sed -i '/^    private void refreshToolbarAfterFullscreen() {$/i\
+sed -i '/^    private void finishAliceFullscreenToolbarExitWhenReady() {$/i\
     // Alice patch start 0042\
     private void finishAliceFullscreenToolbarExit() {\
         mAliceFullscreenExitReadyFrames = 0;\

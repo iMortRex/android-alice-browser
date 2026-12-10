@@ -369,7 +369,8 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
 # 底置工具栏动画优先使用带工具栏的合成缩略图，避免退回旧的 ETC1。
 sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@Nullable Bitmap> callback) {$/,/^    }$/c\
     public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@Nullable Bitmap> callback) {\
-        if (!mSnapshotsEnabled || mNativeTabContentManager == 0) {\
+        JniUniquePtr<NativeTabContentManager> nativePtr = mNativeTabContentManager;\
+        if (!mSnapshotsEnabled || nativePtr == null) {\
             callback.onResult(null);\
             return;\
         }\
@@ -394,7 +395,7 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
                         }\
                         TabContentManagerJni.get()\
                                 .getEtc1TabThumbnail(\
-                                        mNativeTabContentManager, tabId, callback);\
+                                        nativePtr, tabId, callback);\
                     });\
             return;\
         }\
@@ -402,7 +403,7 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
 \
         // Do not capture a JPEG here because we likely already created one when capturing. We just\
         // want to fetch the ETC1 off of disk for a higher resolution image to use for animations.\
-        TabContentManagerJni.get().getEtc1TabThumbnail(mNativeTabContentManager, tabId, callback);\
+        TabContentManagerJni.get().getEtc1TabThumbnail(nativePtr, tabId, callback);\
     }' "$path1"
 
 # 拦截缩略图读取：合成期间排队请求，优先返回最近合成结果。
@@ -433,6 +434,7 @@ sed -i '/^        getTabThumbnailFromDisk(tabId, thumbnailSize, callback);$/c\
 sed -i '/^    public void destroy() {$/,/^    }$/c\
     // Alice patch start 0040\
     public void destroy() {\
+        mListeners.clear();\
         mAliceCompositingTabIds.clear();\
         mAlicePendingThumbnailRequests.clear();\
         mAliceCompositedThumbnails.evictAll();\
@@ -441,15 +443,16 @@ sed -i '/^    public void destroy() {$/,/^    }$/c\
             mAliceLastToolbarBitmap = null;\
         }\
 \
-        if (mNativeTabContentManager != 0) {\
-            TabContentManagerJni.get().destroy(mNativeTabContentManager);\
-            mNativeTabContentManager = 0;\
+        JniUniquePtr<NativeTabContentManager> nativePtr = mNativeTabContentManager;\
+        if (nativePtr != null) {\
+            mNativeTabContentManager = null;\
+            nativePtr.destroy();\
         }\
     }\
     // Alice patch end 0040' "$path1"
 
 # 网页内容回读完成后合成工具栏并刷新缩略图缓存。
-sed -i '/^            Callback<@Nullable Bitmap> wrappedCallback =$/,/^                            wrappedCallback);$/c\
+sed -i '/^            Callback<@Nullable Bitmap> wrappedCallback =$/,/^                            nativePtr, tab, thumbnailScale, returnBitmap, wrappedCallback);$/c\
             // Alice patch start 0040\
             if (!shouldCaptureAliceToolbar() \&\& mAliceLastToolbarBitmap != null) {\
                 mAliceLastToolbarBitmap.recycle();\
@@ -479,7 +482,7 @@ sed -i '/^            Callback<@Nullable Bitmap> wrappedCallback =$/,/^         
                         // Alice patch start 0040\
                         boolean aliceCaptureToolbar =\
                                 aliceCaptureToolbarForTab \&\& shouldCaptureAliceToolbar();\
-                        Bitmap aliceToolbarForComposition =\
+                        @Nullable Bitmap aliceToolbarForComposition =\
                                 aliceCaptureToolbar ? toolbarBitmap : null;\
                         if (!aliceCaptureToolbar \&\& toolbarBitmap != null) {\
                             toolbarBitmap.recycle();\
@@ -511,10 +514,10 @@ sed -i '/^            Callback<@Nullable Bitmap> wrappedCallback =$/,/^         
                         if (finalBitmap != null \&\& deferCache) {\
                             TabContentManagerJni.get()\
                                     .cacheTabWithBitmap(\
-                                            mNativeTabContentManager,\
+                                            assertNonNull(mNativeTabContentManager),\
                                             tab,\
                                             finalBitmap,\
-                                            mThumbnailScale);\
+                                            thumbnailScale);\
                         }\
                         if (deferCache) finishAliceCompositedThumbnail(tab, finalBitmap);\
                         if (aliceToolbarForComposition != null) {\
@@ -535,9 +538,9 @@ sed -i '/^            Callback<@Nullable Bitmap> wrappedCallback =$/,/^         
                     };\
             TabContentManagerJni.get()\
                     .captureThumbnail(\
-                            mNativeTabContentManager,\
+                            assertNonNull(mNativeTabContentManager),\
                             tab,\
-                            mThumbnailScale,\
+                            thumbnailScale,\
                             /* returnBitmap= */ deferCache || returnBitmap,\
                             /* deferCache= */ deferCache,\
                             wrappedCallback);' "$path1"
@@ -560,83 +563,87 @@ sed -i '/^        if (!forceRemoval \&\& !mTabWindowManager\.canTabThumbnailBeDe
         // Alice patch end 0040' "$path1"
 
 # 为 JNI 捕获接口增加延迟缓存参数。
-sed -i '/^        void captureThumbnail($/,/^                Callback<@Nullable Bitmap> callback);$/c\
+sed -i '/^        void captureThumbnail($/,/^                        Callback<@Nullable Bitmap> callback);$/c\
         // Alice patch start 0040\
         void captureThumbnail(\
-                long nativeTabContentManager,\
+                JniPtr<NativeTabContentManager> self,\
                 @JniType("TabAndroid*") Tab tab,\
                 float thumbnailScale,\
                 boolean returnBitmap,\
                 boolean deferCache,\
-                Callback<@Nullable Bitmap> callback);\
+                @JniType("base::OnceCallback<void(const base::android::JavaRef<jobject>&)>")\
+                        Callback<@Nullable Bitmap> callback);\
         // Alice patch end 0040' "$path1"
 
 # 同步 C++ 捕获接口签名。
-sed -i '/^void TabContentManager::CaptureThumbnail($/,/^    const base::android::JavaRef<jobject>& j_callback) {$/c\
+sed -i '/^void TabContentManager::CaptureThumbnail(TabAndroid\* tab_android,$/,/^                                         JavaBitmapCallback callback) {$/c\
   // Alice patch start 0040\
 void TabContentManager::CaptureThumbnail(\
-    JNIEnv* env,\
     TabAndroid* tab_android,\
     float thumbnail_scale,\
     bool return_bitmap,\
     bool defer_cache,\
-    const base::android::JavaRef<jobject>& j_callback) {\
+    JavaBitmapCallback callback) {\
   // Alice patch end 0040' "$path2"
 
 # 将延迟缓存参数绑定到网页内容回读完成回调。
-sed -i '/^  TabReadbackCallback readback_done_callback =$/,/^                     return_bitmap);$/c\
+sed -i '/^  TabReadbackCallback readback_done_callback = base::BindOnce($/,/^      std::move(tracker), std::move(callback), return_bitmap);$/c\
   // Alice patch start 0040\
   TabReadbackCallback readback_done_callback =\
       base::BindOnce(&TabContentManager::OnTabReadback,\
                      weak_factory_.GetWeakPtr(), tab_id, std::move(tracker),\
-                     base::BindOnce(&RunObjectCallbackAndroid,\
-                                    ScopedJavaGlobalRef<jobject>(j_callback)),\
+                     std::move(callback),\
                      return_bitmap, defer_cache);\
   // Alice patch end 0040' "$path2"
 
 # 合成后的 Bitmap 强制替换未带工具栏的原始回读快照。
-sed -i '/^  \/\/ Native pages have their own throttling behavior so force the update if that$/,/^                  \/\*return_bitmap=\*\/false, thumbnail_scale, skbitmap);$/c\
+sed -i '/^void TabContentManager::CacheTabWithBitmap(TabAndroid\* tab_android,$/,/^}$/c\
   // Alice patch start 0040\
-  // Deferred snapshots compose the toolbar in Java and must replace the raw\
-  // readback in the thumbnail cache.\
-  ThumbnailCaptureTrackerPtr deferred_tracker(\
-      nullptr,\
-      base::OnTaskRunnerDeleter(\
-          base::SequencedTaskRunner::GetCurrentDefault()));\
+void TabContentManager::CacheTabWithBitmap(\
+    TabAndroid* tab_android,\
+    const JavaRef<jobject>& bitmap,\
+    float thumbnail_scale) {\
+  CHECK(tab_android, base::NotFatalUntil::M161);\
+  int tab_id = tab_android->GetAndroidId();\
+  GURL url = tab_android->GetURL();\
+\
+  gfx::JavaBitmap java_bitmap_lock(bitmap);\
+  SkBitmap skbitmap = gfx::CreateSkBitmapFromJavaBitmap(java_bitmap_lock);\
+  skbitmap.setImmutable();\
+\
   auto deferred_it = deferred_capture_trackers_.find(tab_id);\
-  if (deferred_it != deferred_capture_trackers_.end()) {\
-    deferred_tracker = std::move(deferred_it->second);\
-    deferred_capture_trackers_.erase(deferred_it);\
-  }\
-  if (thumbnail_cache_.CheckAndUpdateThumbnailMetaData(tab_id, url,\
-                                                       /*force_update=*/true)) {\
-    if (!deferred_tracker) {\
-      deferred_tracker = TrackCapture(tab_id);\
+  bool is_deferred = deferred_it != deferred_capture_trackers_.end();\
+  if (thumbnail_cache_.CheckAndUpdateThumbnailMetaData(\
+          tab_id, url, /*force_update=*/true)) {\
+    ThumbnailCaptureTrackerPtr tracker =\
+        is_deferred ? std::move(deferred_it->second) : TrackCapture(tab_id);\
+    if (is_deferred) {\
+      deferred_capture_trackers_.erase(deferred_it);\
     }\
-    OnTabReadback(tab_id, std::move(deferred_tracker), JavaBitmapCallback(),\
+    OnTabReadback(tab_id, std::move(tracker), JavaBitmapCallback(),\
                   /*return_bitmap=*/false,\
                   /*defer_cache=*/false, thumbnail_scale, skbitmap);\
     OnFinishedThumbnailRead(tab_id);\
-  } else if (deferred_tracker) {\
-    deferred_tracker->MarkCaptureFailed();\
+  } else if (is_deferred) {\
+    deferred_it->second->MarkCaptureFailed();\
+    deferred_capture_trackers_.erase(deferred_it);\
+  }\
+}\
   // Alice patch end 0040' "$path2"
 
 # 延迟缓存时保留完整分辨率，并交给 Java 合成工具栏。
-sed -i '/^void TabContentManager::OnTabReadback(int tab_id,$/,/^                                      const SkBitmap& bitmap) {$/c\
+sed -i '/^void TabContentManager::OnTabReadback(int tab_id,$/,/^}$/c\
   // Alice patch start 0040\
 void TabContentManager::OnTabReadback(\
-                                      int tab_id,\
-                                      ThumbnailCaptureTrackerPtr tracker,\
-                                      JavaBitmapCallback callback,\
-                                      bool return_bitmap,\
-                                      bool defer_cache,\
-                                      float thumbnail_scale,\
-                                      const SkBitmap& bitmap) {\
-  // Alice patch end 0040' "$path2"
-
-# 延迟缓存时保存 capture tracker，并让 Java 合成后写入缩略图缓存。
-sed -i '/^  SendThumbnailToJava(std::move(callback), \/\*need_downsampling=\*\/true,$/,/^                      return_bitmap, bitmap);$/c\
-  // Alice patch start 0040\
+    int tab_id,\
+    ThumbnailCaptureTrackerPtr tracker,\
+    JavaBitmapCallback callback,\
+    bool return_bitmap,\
+    bool defer_cache,\
+    float thumbnail_scale,\
+    const SkBitmap& bitmap) {\
+  pending_tab_readbacks_.erase(tab_id);\
+\
   if (defer_cache) {\
     if (tracker) {\
       if (bitmap.empty()) {\
@@ -645,23 +652,29 @@ sed -i '/^  SendThumbnailToJava(std::move(callback), \/\*need_downsampling=\*\/t
         deferred_capture_trackers_.insert_or_assign(tab_id, std::move(tracker));\
       }\
     }\
+    SendThumbnailToJava(std::move(callback), /*need_downsampling=*/false,\
+                        return_bitmap, bitmap);\
+    return;\
   }\
 \
-  SendThumbnailToJava(std::move(callback), /*need_downsampling=*/!defer_cache,\
+  SendThumbnailToJava(std::move(callback), /*need_downsampling=*/true,\
                       return_bitmap, bitmap);\
-\
-  if (defer_cache) return;\
+  if (thumbnail_scale > 0 \&\& !bitmap.empty()) {\
+    thumbnail_cache_.Put(tab_id, std::move(tracker), bitmap, thumbnail_scale);\
+  } else if (tracker) {\
+    tracker->MarkCaptureFailed();\
+  }\
+}\
   // Alice patch end 0040' "$path2"
 
 # 同步 C++ 头文件中的 CaptureThumbnail 声明。
-sed -i '/^  void CaptureThumbnail(JNIEnv\* env,$/,/^                        const base::android::JavaRef<jobject>& j_callback);$/c\
+sed -i '/^  void CaptureThumbnail(TabAndroid\* tab_android,$/,/^                        JavaBitmapCallback callback);$/c\
   // Alice patch start 0040\
-  void CaptureThumbnail(JNIEnv* env,\
-                        TabAndroid* tab_android,\
+  void CaptureThumbnail(TabAndroid* tab_android,\
                         float thumbnail_scale,\
                         bool return_bitmap,\
                         bool defer_cache,\
-                        const base::android::JavaRef<jobject>& j_callback);\
+                        JavaBitmapCallback callback);\
   // Alice patch end 0040' "$path3"
 
 # 同步 C++ 头文件中的 OnTabReadback 声明和延迟 tracker 字段。
@@ -697,7 +710,7 @@ sed -i '/^    gfx::Size thumbnail_size($/,/^        gfx::ScaleToCeiledSize(view_
         // Alice patch end 0040' "$path2"
 
 # 不降采样时直接桥接原始 Bitmap，避免同尺寸 Resize 让网页底边发糊。
-sed -i '/^    SkIRect dest_subset = {0, 0, width, height};$/,/^        dest_subset));$/c\
+sed -i '/^    SkIRect dest_subset = {0, 0, width, height};$/,/^    j_bitmap = gfx::ConvertToJavaBitmap(result_bitmap);$/c\
     // Alice patch start 0040\
     bool needs_resize = width != bitmap.width() || height != bitmap.height();\
     if (!needs_resize) {\

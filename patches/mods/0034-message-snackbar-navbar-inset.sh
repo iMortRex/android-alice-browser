@@ -229,7 +229,7 @@ sed -i '/^        int targetBottomMargin =$/,/^                mDefaultBottomMar
         int aliceBottomMargin = mDefaultBottomMargin;\
         boolean aliceImeShowing =\
                 KeyboardVisibilityDelegate.getInstance()\
-                                .isKeyboardShowing(mContainerView)\
+                                .isKeyboardObscuring(mContainerView)\
                         || KeyboardVisibilityDelegate.getInstance()\
                                         .calculateTotalKeyboardHeight(mRootContentView)\
                                 > 0;\
@@ -350,7 +350,7 @@ sed -i '/^        params\.bottomMargin =$/,/^                        res\.getDim
             KeyboardVisibilityDelegate keyboardDelegate =\
                     KeyboardVisibilityDelegate.getInstance();\
             aliceImeShowing =\
-                    keyboardDelegate.isKeyboardShowing(mContainer)\
+                    keyboardDelegate.isKeyboardObscuring(mContainer)\
                             || keyboardDelegate.calculateTotalKeyboardHeight(mContainer) > 0;\
         }\
         if (aliceImeShowing) {\
@@ -420,7 +420,7 @@ sed -i '/^                        mWindowAndroid::startAnimationOverContent,$/c\
                         animator -> {\
                             KeyboardVisibilityDelegate keyboardDelegate =\
                                     KeyboardVisibilityDelegate.getInstance();\
-                            if (keyboardDelegate.isKeyboardShowing(container)\
+                            if (keyboardDelegate.isKeyboardObscuring(container)\
                                     || keyboardDelegate.calculateTotalKeyboardHeight(container)\
                                             > 0) {\
                                 animator.start();\
@@ -612,7 +612,7 @@ sed -i '/^        int aliceBottomMargin = mDefaultBottomMargin;$/,/^        int 
         // Alice patch start 0034\
         boolean aliceImeShowing = mAliceImeAnimationInProgress ||\
                 KeyboardVisibilityDelegate.getInstance()\
-                                .isKeyboardShowing(mContainerView)\
+                                .isKeyboardObscuring(mContainerView)\
                         || KeyboardVisibilityDelegate.getInstance()\
                                         .calculateTotalKeyboardHeight(mRootContentView)\
                                 > 0;\
@@ -654,7 +654,7 @@ sed -i '/^        int aliceNavigationBarHeight = 0;$/,/^        params.bottomMar
         boolean aliceImeShowing = mAliceImeAnimationInProgress ||\
                 (aliceInsets != null\
                         && aliceInsets.isVisible(WindowInsetsCompat.Type.ime()))\
-                || KeyboardVisibilityDelegate.getInstance().isKeyboardShowing(mContainer)\
+                || KeyboardVisibilityDelegate.getInstance().isKeyboardObscuring(mContainer)\
                 || KeyboardVisibilityDelegate.getInstance()\
                                 .calculateTotalKeyboardHeight(mContainer)\
                         > 0;\

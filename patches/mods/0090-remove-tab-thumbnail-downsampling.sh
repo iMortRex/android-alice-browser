@@ -15,7 +15,7 @@ fi
 source "$(dirname -- "${BASH_SOURCE[0]}")/../../alice-patch-transaction.sh"
 
 # 网页截图回传给 Java 时保留完整分辨率。
-sed -i 's|^  SendThumbnailToJava(std::move(callback), /\*need_downsampling=\*/!defer_cache,$|  // Alice patch start 0090\n  SendThumbnailToJava(std::move(callback), /*need_downsampling=*/false,\n  // Alice patch end 0090|' "$path1"
+sed -i 's|^  SendThumbnailToJava(std::move(callback), /\*need_downsampling=\*/true,$|  // Alice patch start 0090\n  SendThumbnailToJava(std::move(callback), /*need_downsampling=*/false,\n  // Alice patch end 0090|' "$path1"
 
 # 写入磁盘 JPEG 前不再把宽高各缩小一半。
 sed -i 's|^  constexpr int kScale = 2;$|  // Alice patch start 0090\n  constexpr int kScale = 1;\n  // Alice patch end 0090|' "$path2"

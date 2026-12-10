@@ -64,11 +64,14 @@ sed -i '/^                        if (layoutType == LayoutType\.BROWSING) {$/a\
 ' "$path1"
 
 # Hub 转场期间暂缓重新捕获搜索工具栏快照。
-sed -i '/^    private void updateForLayout(@LayoutType int layoutType) {$/,/^    }$/s|            mToolbarPositionController.requestSearchToolbarSnapshotCapture();|            if (layoutType != LayoutType.HUB) {\
-                // Alice patch start 0070\
+sed -i '/^    private void updateForLayout(@LayoutType int layoutType) {$/,/^    }$/{
+    /^            mToolbarPositionController\.requestSearchToolbarSnapshotCapture();$/c\
+            // Alice patch start 0070\
+            if (layoutType != LayoutType.HUB) {\
                 mToolbarPositionController.requestSearchToolbarSnapshotCapture();\
-                // Alice patch end 0070\
-            }|' "$path1"
+            }\
+            // Alice patch end 0070
+}' "$path1"
 
 # 为 HubAnimationConstants 增加 Nullable import。
 sed -i '/^import org\.chromium\.build\.annotations\.NullMarked;$/a\
@@ -189,8 +192,7 @@ sed -i '/^    private int mAliceNavigationBarWidth;$/a\
     // Alice patch end 0070' "$path6"
 
 # Hub 转场期间暂缓 browser controls 触发的 viewport 尺寸提交。
-sed -i '/^    private void onBrowserControlsHeightChanged() {$/,/^    }$/{
-    /^    }$/a\
+sed -i '/^    private void tryUpdateControlsAndWebContentsSizing() {$/i\
     // Alice patch start 0070\
     private boolean aliceShouldDeferBrowserControlsViewportForHub() {\
         return mBrowserControlsManager != null\
@@ -220,7 +222,7 @@ sed -i '/^    private void onBrowserControlsHeightChanged() {$/,/^    }$/{
         requestRender();\
     }\
     // Alice patch end 0070
-}' "$path6"
+' "$path6"
 
 sed -i '/^    private void onBrowserControlsHeightChanged() {$/a\
         // Alice patch start 0070\

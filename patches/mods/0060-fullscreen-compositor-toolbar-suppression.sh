@@ -231,9 +231,8 @@ sed -i '/^                                        true, mFullscreenHairlineToken
                         refreshToolbarAfterFullscreen();\
                         // Alice patch end 0060' "$path7"
 
-sed -i '/^            applyMarginToFullscreenChildViews(view, topViewsTranslation, bottomMargin);$/{
-n
-c\
+sed -i '/^    private void updateContentViewChildrenDimension() {$/,/^    }$/{
+/^            tryUpdateControlsAndWebContentsSizing();$/c\
             // Alice patch start 0060\
             if (FullscreenManager.FullscreenTransitionState.isExitingFullscreen()) {\
                 onViewportChanged();\

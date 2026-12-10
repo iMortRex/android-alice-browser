@@ -30,4 +30,11 @@ sed -i '\|^  TabModel::TabLaunchType launch_type = GetTabLaunchType(params);$|i\
 
 # 工具栏和标签页界面创建新标签页时通常不带显式索引。
 # 仅对这种 FROM_CHROME_UI 调用启用相邻插入，保留显式位置和恢复流程。
-sed -i 's|^        } else if (TabLaunchTypeUtils\.shouldOpenAdjacent(type)) {$|        // Alice patch start 0091\n        } else if (TabLaunchTypeUtils.shouldOpenAdjacent(type)\n                \|\| (type == TabLaunchType.FROM_CHROME_UI\n                        \&\& position == TabList.INVALID_TAB_INDEX)) {\n        // Alice patch end 0091|' "$path2"
+sed -i '/^        } else if (TabLaunchTypeUtils\.shouldOpenAdjacent(type)$/,/^                        || newTab\.getParentId() != Tab\.INVALID_TAB_ID)) {$/c\
+        // Alice patch start 0091\
+        } else if ((TabLaunchTypeUtils.shouldOpenAdjacent(type)\
+                        || (type == TabLaunchType.FROM_CHROME_UI\
+                                \&\& position == TabList.INVALID_TAB_INDEX))\
+                \&\& (position == TabList.INVALID_TAB_INDEX\
+                        || newTab.getParentId() != Tab.INVALID_TAB_ID)) {\
+        // Alice patch end 0091' "$path2"

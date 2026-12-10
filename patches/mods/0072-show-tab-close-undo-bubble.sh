@@ -7,8 +7,8 @@ set -e
 # 目标文件路径
 path1="chrome/android/features/tab_ui/java/res/xml/tabs_settings.xml"
 path2="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabsSettings.java"
-path3="chrome/android/java/src/org/chromium/chrome/browser/undo_tab_close_snackbar/TabUndoBarController.java"
-path4="chrome/android/java/src/org/chromium/chrome/browser/undo_tab_close_snackbar/SavedTabGroupUndoBarController.java"
+path3="chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/undo_tab_close_snackbar/TabUndoBarController.java"
+path4="chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/undo_tab_close_snackbar/SavedTabGroupUndoBarController.java"
 path5="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/UndoGroupSnackbarController.java"
 
 # 检测是否已应用
@@ -109,12 +109,23 @@ sed -i '/^                        if (disableUndo(true)) return;$/a\
                         }\
                         // Alice patch end 0072' "$path3"
 
+# 新版“最终关闭”流程在 onUndoableClosure 中排队；关闭时直接忽略。
+sed -i '/^    public void onUndoableClosure(UndoClosureSnapshot snapshot) {$/a\
+        // Alice patch start 0072\
+        if (!ChromeSharedPreferences.getInstance()\
+                .readBoolean(\
+                        ALICE_SHOW_TAB_CLOSE_UNDO_BAR,\
+                        true)) {\
+            return;\
+        }\
+        // Alice patch end 0072' "$path3"
+
 # 已保存标签组关闭：关闭时只提交关联标签页，不创建撤销气泡和租约。
 sed -i '/^import org\.chromium\.chrome\.browser\.tab\.Tab;$/i\
 // Alice patch start 0072\
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;\
 // Alice patch end 0072' "$path4"
-sed -i '/^    private final ArchivedTabModelOrchestrator mArchivedTabModelOrchestrator;$/i\
+sed -i '/^    private final Supplier<Destroyable> mLeaseSupplier;$/i\
     // Alice patch start 0072\
     private static final String ALICE_SHOW_TAB_CLOSE_UNDO_BAR =\
             "alice_show_tab_close_undo_bar";\

@@ -129,7 +129,7 @@ sed -i '/^        viewForLayer\.setTranslationY(layerYOffset);$/i\
                 \&\& mCurrentPosition.get() == ControlsPosition.BOTTOM\
                 \&\& mLayerVisibility == LayerVisibility.VISIBLE\
                 \&\& !mIsOmniboxFocusedSupplier.get()\
-                \&\& !mKeyboardVisibilityDelegate.isKeyboardShowing(\
+                \&\& !mKeyboardVisibilityDelegate.isKeyboardObscuring(\
                         mControlContainer.getView())\
                 \&\& !FullscreenManager.FullscreenTransitionState\
                         .isPersistentFullscreen()\
@@ -149,7 +149,7 @@ sed -i '/^        viewForLayer\.setTranslationY(layerYOffset);$/i\
                 \&\& mCurrentPosition.get() == ControlsPosition.BOTTOM\
                 \&\& mLayerVisibility == LayerVisibility.VISIBLE\
                 \&\& !mIsOmniboxFocusedSupplier.get()\
-                \&\& !mKeyboardVisibilityDelegate.isKeyboardShowing(\
+                \&\& !mKeyboardVisibilityDelegate.isKeyboardObscuring(\
                         mControlContainer.getView())\
                 \&\& !FullscreenManager.FullscreenTransitionState\
                         .isPersistentFullscreen()\

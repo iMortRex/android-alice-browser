@@ -117,12 +117,12 @@ sed -i '/^                        edgeToEdgeSystemBarColorHelper);$/a\
 sed -i 's|^                        mEdgeToEdgeManager\.getEdgeToEdgeSystemBarColorHelper());$|                        // Alice patch start 0055\n                        toolbarManager::getToolbarBackgroundColorForNavigationBar,\n                        // Alice patch end 0055\n                        mEdgeToEdgeManager.getEdgeToEdgeSystemBarColorHelper());|' "$path3"
 
 # 系统栏 helper 支持自定义导航栏图标颜色。
-sed -i '/^import android\.view\.WindowManager;$/a\
+sed -i '/^import android\.view\.Window;$/a\
 \
 // Alice patch start 0055\
 import androidx.annotation.ColorInt;\
 // Alice patch end 0055' "$path4"
-sed -i '/^    private final boolean mCanSetTransparentStatusBarWithoutDelegate;$/a\
+sed -i '/^    protected boolean mCanColorStatusBarColor;$/a\
     // Alice patch start 0055\
     private @ColorInt int mNavigationBarIconColor;\
     private boolean mHasCustomNavigationBarIconColor;\
