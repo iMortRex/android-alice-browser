@@ -63,6 +63,11 @@ import java.util.Map;\
 import java.util.Set;\
 // Alice patch end 0040' "$path1"
 
+sed -i '/^import org\.chromium\.base\.task\.PostTask;$/a\
+// Alice patch start 0040\
+import org.chromium.base.task.SequencedTaskRunner;\
+// Alice patch end 0040' "$path1"
+
 # 导入有界缓存，用于按标签页保存最近合成结果。
 sed -i '/^import android\.util\.Size;$/i\
 // Alice patch start 0040\
@@ -82,18 +87,15 @@ sed -i '/^    private final ArrayList<ThumbnailChangeListener> mListeners = new 
     private final Set<Integer> mAliceCompositingTabIds = new HashSet<>();\
     private final Map<Integer, List<AlicePendingThumbnailRequest>>\
             mAlicePendingThumbnailRequests = new HashMap<>();\
-    private static final int ALICE_COMPOSITED_THUMBNAIL_CACHE_SIZE = 8;\
+    private final Map<AliceThumbnailReadKey, List<Callback<@Nullable Bitmap>>>\
+            mAlicePendingDiskThumbnailRequests = new HashMap<>();\
+    private final SequencedTaskRunner mAliceThumbnailReadTaskRunner =\
+            PostTask.createSequencedTaskRunner(TaskTraits.BEST_EFFORT_MAY_BLOCK);\
+    private final SequencedTaskRunner mAliceThumbnailCopyTaskRunner =\
+            PostTask.createSequencedTaskRunner(TaskTraits.BEST_EFFORT_MAY_BLOCK);\
+    private static final int ALICE_COMPOSITED_THUMBNAIL_CACHE_SIZE = 16;\
     private final LruCache<Integer, Bitmap> mAliceCompositedThumbnails =\
-            new LruCache<>(ALICE_COMPOSITED_THUMBNAIL_CACHE_SIZE) {\
-                @Override\
-                protected void entryRemoved(\
-                        boolean evicted,\
-                        Integer key,\
-                        Bitmap oldValue,\
-                        @Nullable Bitmap newValue) {\
-                    if (!oldValue.isRecycled()) oldValue.recycle();\
-                }\
-            };\
+            new LruCache<>(ALICE_COMPOSITED_THUMBNAIL_CACHE_SIZE);\
     private @Nullable Bitmap mAliceLastToolbarBitmap;\
     // Alice patch end 0040' "$path1"
 
@@ -111,9 +113,101 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
         }\
     }\
 \
+    private static class AliceThumbnailReadKey {\
+        final int mTabId;\
+        final int mWidth;\
+        final int mHeight;\
+\
+        AliceThumbnailReadKey(int tabId, Size size) {\
+            mTabId = tabId;\
+            mWidth = size.getWidth();\
+            mHeight = size.getHeight();\
+        }\
+\
+        @Override\
+        public boolean equals(Object other) {\
+            if (!(other instanceof AliceThumbnailReadKey key)) return false;\
+            return mTabId == key.mTabId\
+                    \&\& mWidth == key.mWidth\
+                    \&\& mHeight == key.mHeight;\
+        }\
+\
+        @Override\
+        public int hashCode() {\
+            int result = mTabId;\
+            result = 31 * result + mWidth;\
+            result = 31 * result + mHeight;\
+            return result;\
+        }\
+    }\
+\
+    private void getAliceThumbnailFromDisk(\
+            int tabId, Size thumbnailSize, Callback<@Nullable Bitmap> callback) {\
+        AliceThumbnailReadKey key = new AliceThumbnailReadKey(tabId, thumbnailSize);\
+        List<Callback<@Nullable Bitmap>> pending =\
+                mAlicePendingDiskThumbnailRequests.get(key);\
+        if (pending != null) {\
+            pending.add(callback);\
+            return;\
+        }\
+\
+        pending = new ArrayList<>();\
+        pending.add(callback);\
+        mAlicePendingDiskThumbnailRequests.put(key, pending);\
+        getTabThumbnailFromDisk(\
+                tabId,\
+                thumbnailSize,\
+                (bitmap) -> {\
+                    if (bitmap == null) {\
+                        finishAliceThumbnailRead(key, callback, null);\
+                        return;\
+                    }\
+                    mAliceThumbnailCopyTaskRunner.execute(\
+                            () -> {\
+                                @Nullable Bitmap cachedBitmap =\
+                                        copyAliceCompositedThumbnail(bitmap);\
+                                PostTask.postTask(\
+                                        TaskTraits.UI_USER_VISIBLE,\
+                                        () -> {\
+                                            if (cachedBitmap != null) {\
+                                                mAliceCompositedThumbnails.put(\
+                                                        tabId, cachedBitmap);\
+                                            }\
+                                            finishAliceThumbnailRead(key, callback, bitmap);\
+                                        });\
+                            });\
+                });\
+    }\
+\
+    private void finishAliceThumbnailRead(\
+            AliceThumbnailReadKey key,\
+            Callback<@Nullable Bitmap> fallbackCallback,\
+            @Nullable Bitmap bitmap) {\
+        List<Callback<@Nullable Bitmap>> callbacks =\
+                mAlicePendingDiskThumbnailRequests.remove(key);\
+        if (callbacks == null) {\
+            fallbackCallback.onResult(bitmap);\
+            return;\
+        }\
+        for (Callback<@Nullable Bitmap> pendingCallback : callbacks) {\
+            pendingCallback.onResult(bitmap);\
+        }\
+    }\
+\
+    private void copyAliceCompositedThumbnailAsync(\
+            Bitmap bitmap, Callback<@Nullable Bitmap> callback) {\
+        mAliceThumbnailCopyTaskRunner.execute(\
+                () -> {\
+                    @Nullable Bitmap copy = copyAliceCompositedThumbnail(bitmap);\
+                    PostTask.postTask(TaskTraits.UI_USER_VISIBLE, () -> callback.onResult(copy));\
+                });\
+    }\
+\
     private @Nullable Bitmap copyAliceCompositedThumbnail(Bitmap bitmap) {\
         try {\
-            return bitmap.copy(Bitmap.Config.ARGB_8888, false);\
+            Bitmap.@Nullable Config config = bitmap.getConfig();\
+            if (config == null) return null;\
+            return bitmap.copy(config, false);\
         } catch (OutOfMemoryError ex) {\
             return null;\
         }\
@@ -378,11 +472,8 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
         // Alice patch start 0040\
         @Nullable Bitmap compositedThumbnail = mAliceCompositedThumbnails.get(tabId);\
         if (compositedThumbnail != null \&\& !compositedThumbnail.isRecycled()) {\
-            @Nullable Bitmap immediateBitmap = copyAliceCompositedThumbnail(compositedThumbnail);\
-            if (immediateBitmap != null) {\
-                callback.onResult(immediateBitmap);\
-                return;\
-            }\
+            copyAliceCompositedThumbnailAsync(compositedThumbnail, callback);\
+            return;\
         }\
         if (shouldCaptureAliceToolbar()) {\
             getTabThumbnailWithCallback(\
@@ -421,14 +512,55 @@ sed -i '/^        getTabThumbnailFromDisk(tabId, thumbnailSize, callback);$/c\
         }\
         @Nullable Bitmap compositedThumbnail = mAliceCompositedThumbnails.get(tabId);\
         if (compositedThumbnail != null \&\& !compositedThumbnail.isRecycled()) {\
-            @Nullable Bitmap immediateBitmap = copyAliceCompositedThumbnail(compositedThumbnail);\
-            if (immediateBitmap != null) {\
-                callback.onResult(immediateBitmap);\
-                return;\
-            }\
+            copyAliceCompositedThumbnailAsync(compositedThumbnail, callback);\
+            return;\
         }\
-        getTabThumbnailFromDisk(tabId, thumbnailSize, callback);\
+        getAliceThumbnailFromDisk(tabId, thumbnailSize, callback);\
         // Alice patch end 0040' "$path1"
+
+# 预览 JPEG 没有透明度，使用 RGB_565 将解码 Bitmap 内存减半。
+sed -i '/^            return BitmapFactory.decodeFile(file.getPath());$/c\
+            // Alice patch start 0040\
+            BitmapFactory.Options options = new BitmapFactory.Options();\
+            options.inPreferredConfig = Bitmap.Config.RGB_565;\
+            return BitmapFactory.decodeFile(file.getPath(), options);\
+            // Alice patch end 0040' "$path1"
+
+sed -i '/^        BitmapFactory.Options options = new BitmapFactory.Options();$/a\
+        // Alice patch start 0040\
+        options.inPreferredConfig = Bitmap.Config.RGB_565;\
+        // Alice patch end 0040
+' "$path1"
+
+# 原生初始化前的磁盘回退同样避免以用户可见优先级阻塞首帧。
+sed -i '/^                TaskTraits.USER_VISIBLE_MAY_BLOCK,$/c\
+                // Alice patch start 0040\
+                TaskTraits.BEST_EFFORT_MAY_BLOCK,\
+                // Alice patch end 0040' "$path1"
+
+# 缩略图解码串行执行，避免多个线程同时分配全尺寸 Bitmap。
+sed -i '/^    private void getJpegForTabNoRefetch($/,/^    }$/c\
+    // Alice patch start 0040\
+    private void getJpegForTabNoRefetch(\
+            int tabId, Size thumbnailSize, Callback<@Nullable Bitmap> callback) {\
+        mAliceThumbnailReadTaskRunner.execute(\
+                () -> {\
+                    Bitmap bitmap = getJpegForTab(tabId, thumbnailSize);\
+                    PostTask.postTask(\
+                            TaskTraits.UI_USER_VISIBLE,\
+                            () -> {\
+                                if (bitmap == null) {\
+                                    recordThumbnailFetchingResult(\
+                                            ThumbnailFetchingResult.GOT_NOTHING);\
+                                } else {\
+                                    recordThumbnailFetchingResult(\
+                                            ThumbnailFetchingResult.GOT_JPEG);\
+                                }\
+                                callback.onResult(bitmap);\
+                            });\
+                });\
+    }\
+    // Alice patch end 0040' "$path1"
 
 # 销毁时清理合成状态、缓存位图和等待中的请求。
 sed -i '/^    public void destroy() {$/,/^    }$/c\
@@ -437,6 +569,7 @@ sed -i '/^    public void destroy() {$/,/^    }$/c\
         mListeners.clear();\
         mAliceCompositingTabIds.clear();\
         mAlicePendingThumbnailRequests.clear();\
+        mAlicePendingDiskThumbnailRequests.clear();\
         mAliceCompositedThumbnails.evictAll();\
         if (mAliceLastToolbarBitmap != null) {\
             mAliceLastToolbarBitmap.recycle();\

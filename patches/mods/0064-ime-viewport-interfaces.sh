@@ -21,6 +21,8 @@ path15="third_party/blink/renderer/platform/widget/input/input_handler_proxy.h"
 path16="third_party/blink/renderer/platform/widget/input/input_handler_proxy.cc"
 path17="cc/input/input_handler.h"
 path18="cc/input/input_handler.cc"
+path19="third_party/blink/renderer/core/input/event_handler.h"
+path20="third_party/blink/renderer/core/input/event_handler.cc"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0064' "$path1"; then
@@ -73,6 +75,22 @@ sed -i '/^  void ScrollFocusedEditableNodeIntoView() override;$/a\
   void SyncImeViewportLift(float ime_height,\
                            float bottom_chrome_height) override;\
   // Alice patch end 0064' "$path2"
+
+# 触摸调整缓存保存的是绝对 root-frame 坐标；IME lift 变化后必须重做长按
+# hit-test，不能继续使用旧视口下的缓存点。
+sed -i '/^  void CacheTouchAdjustmentResult(uint32_t, gfx::PointF);$/a\
+  // Alice patch start 0064\
+  void InvalidateTouchAdjustmentResult();\
+  // Alice patch end 0064' "$path19"
+
+sed -i '/^void EventHandler::CacheTouchAdjustmentResult(uint32_t id,$/i\
+// Alice patch start 0064\
+void EventHandler::InvalidateTouchAdjustmentResult() {\
+  should_use_touch_event_adjusted_point_ = false;\
+  touch_adjustment_result_.unique_event_id = 0;\
+}\
+// Alice patch end 0064\
+' "$path20"
 
 # WebFrameWidgetImpl 直接同步 VisualViewport 视觉 transform。
 sed -i '/^void WebFrameWidgetImpl::ScrollFocusedEditableNodeIntoView() {$/,/^}$/{/^}$/a\
@@ -156,6 +174,12 @@ void WebFrameWidgetImpl::SyncImeViewportLift(float ime_height,\
   VisualViewport\& visual_viewport = GetPage()->GetVisualViewport();\
   float previous_lift = visual_viewport.ImeViewportLift();\
   visual_viewport.SyncImeViewportLift(lift_height);\
+  if (lift_height < previous_lift - 0.01f\
+      || lift_height > previous_lift + 0.01f)\
+    LocalRootImpl()\
+        ->GetFrame()\
+        ->GetEventHandler()\
+        .InvalidateTouchAdjustmentResult();\
   if (auto* input_handler_manager =\
           widget_base_->widget_input_handler_manager()) {\
     input_handler_manager->PostTransformForElementToInputThread(\
@@ -261,24 +285,26 @@ sed -i '/^  device_emulation_transform_node_ = nullptr;$/a\
   ime_viewport_transform_node_ = nullptr;\
   // Alice patch end 0064' "$path5"
 
+# IME 位移位于 page scale 之上。root/viewport 转换必须按当前 Scale 换回
+# root-frame 单位，否则页面缩小时只补偿 1/Scale 的位移。
 sed -i '/^  point_in_root_frame += GetScrollOffset();$/a\
   // Alice patch start 0064\
-  point_in_root_frame.Offset(0, ImeViewportLift());\
+  point_in_root_frame.Offset(0, ImeViewportLift() / Scale());\
   // Alice patch end 0064' "$path5"
 
 sed -i '/^  rect_in_root_frame.Offset(GetScrollOffset());$/a\
   // Alice patch start 0064\
-  rect_in_root_frame.Offset(0, ImeViewportLift());\
+  rect_in_root_frame.Offset(0, ImeViewportLift() / Scale());\
   // Alice patch end 0064' "$path5"
 
 sed -i '/^  rect_in_viewport.Offset(-GetScrollOffset());$/a\
   // Alice patch start 0064\
-  rect_in_viewport.Offset(0, -ImeViewportLift());\
+  rect_in_viewport.Offset(0, -ImeViewportLift() / Scale());\
   // Alice patch end 0064' "$path5"
 
 sed -i '/^  point_in_viewport -= GetScrollOffset();$/a\
   // Alice patch start 0064\
-  point_in_viewport.Offset(0, -ImeViewportLift());\
+  point_in_viewport.Offset(0, -ImeViewportLift() / Scale());\
   // Alice patch end 0064' "$path5"
 
 sed -i '/^void VisualViewport::Move(const ScrollOffset& delta) {$/,/^}$/{/^}$/a\
@@ -347,7 +373,10 @@ sed -i '/^      visual_viewport = gfx::ToFlooredPoint($/,/^          root_view->
 sed -i '/^          root_view->GetPage()->GetChromeClient().ElasticOverscroll();$/a\
       // Alice patch start 0064\
       ime_viewport_offset =\
-          gfx::Vector2dF(0, root_visual_viewport.ImeViewportLift());\
+          gfx::Vector2dF(\
+              0,\
+              root_visual_viewport.ImeViewportLift() /\
+                  root_visual_viewport.Scale());\
       // Alice patch end 0064' "$path6"
 
 sed -i '/^  return visual_viewport.OffsetFromOrigin() + overscroll_offset;$/c\

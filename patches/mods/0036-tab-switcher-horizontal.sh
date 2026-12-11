@@ -22,6 +22,8 @@
 #     小窗中列表容器左右 padding 清零，并且不使用底部搜索框的额外留白。
 #   - 设置里改样式后不用重启浏览器：下次打开标签管理页时会自动切换布局。
 #   - 横向样式捕获缩略图时使用更高倍率；默认样式继续沿用 0038 的清晰度设置。
+#   - 横向样式隐藏标签管理页后保留协调器骨架和当前标签左右各 3 张卡片；
+#     其余标签移除缩略图/favicon fetcher，进入后再按可见范围异步加载。
 
 set -e
 
@@ -68,6 +70,7 @@ import android.app.Activity;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Choreographer;
 import android.view.View;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
@@ -113,6 +116,18 @@ public final class AliceTabStackHelper {
 
     /** 未保存设置时使用的默认样式：横向（不重排标签）。 */
     public static final int DEFAULT_STYLE = STYLE_HORIZONTAL_NO_REORDER;
+
+    /** 离开标签管理页后，围绕当前标签保留缩略图的卡片数量半径。 */
+    public static final int RETAINED_TAB_RADIUS = 3;
+
+    /** 进入标签管理页后，按与当前标签的距离异步预取缩略图的最大数量。 */
+    public static final int PREFETCH_TAB_COUNT = 16;
+
+    /** 横向牌堆显示时的 ViewHolder 缓存数量。 */
+    private static final int VISIBLE_VIEW_CACHE_SIZE = 8;
+
+    /** 横向牌堆隐藏后只保留当前标签附近的卡片视图。 */
+    private static final int HIDDEN_VIEW_CACHE_SIZE = RETAINED_TAB_RADIUS * 2 + 1;
 
     /** 卡片高度 = 去掉浏览器顶部/底部控制栏后的可用高度 × 这个比例。 */
     public static final float CARD_HEIGHT_FRACTION = 0.85f;
@@ -251,6 +266,12 @@ public final class AliceTabStackHelper {
     /** 把动作放到主线程的下一个消息执行（不要在布局过程中直接改视图）。 */
     public static void postDeferred(Runnable runnable) {
         sMainHandler.post(runnable);
+    }
+
+    /** 把动作排到下一帧，避免连续缩略图回调在同一帧集中执行。 */
+    public static void postOnNextFrame(Runnable runnable) {
+        Choreographer.getInstance()
+                .postFrameCallback(frameTimeNanos -> runnable.run());
     }
 
     /** @return 用户选择的标签切换器样式。 */
@@ -676,6 +697,8 @@ public final class AliceTabStackHelper {
                 new AliceStackLayoutManager(
                         recyclerView, browserControls, onLayoutCompleted);
         recyclerView.setLayoutManager(layoutManager);
+        // 横向卡片较复杂，显示时保留一圈 ViewHolder，避免反复滚动时重新 inflate。
+        recyclerView.setItemViewCacheSize(VISIBLE_VIEW_CACHE_SIZE);
         recyclerView.setChildDrawingOrderCallback(layoutManager::getChildDrawingOrder);
         RecyclerView.OnScrollListener snapListener =
                 new RecyclerView.OnScrollListener() {
@@ -721,6 +744,18 @@ public final class AliceTabStackHelper {
         sInteractionListeners.put(recyclerView, interactionListener);
         recyclerView.addOnItemTouchListener(interactionListener);
         recyclerView.requestLayout();
+    }
+
+    /** 隐藏后只保留当前标签附近的卡片视图，减少协调器常驻内存。 */
+    public static void trimViewCacheForHiddenSwitcher(RecyclerView recyclerView) {
+        if (!isStackLayout(recyclerView)) return;
+        recyclerView.setItemViewCacheSize(HIDDEN_VIEW_CACHE_SIZE);
+    }
+
+    /** 重新显示横向牌堆时恢复显示期间的 ViewHolder 缓存。 */
+    public static void restoreViewCacheForVisibleSwitcher(RecyclerView recyclerView) {
+        if (!isStackLayout(recyclerView)) return;
+        recyclerView.setItemViewCacheSize(VISIBLE_VIEW_CACHE_SIZE);
     }
 
     /** 更新上滑关闭时左侧卡片的挤压滚动。 */
@@ -1134,9 +1169,6 @@ public final class AliceTabStackHelper {
             }
             mDidInitialLayout = true;
 
-            if (!mStackDragActive) {
-                detachAndScrapAttachedViews(recycler);
-            }
             fillVisible(recycler, itemCount, cardWidthPx, cardHeightPx);
             runLayoutCompleted();
         }
@@ -2456,7 +2488,7 @@ public final class AliceTabStackHelper {
                 int itemCount,
                 int cardWidthPx,
                 int cardHeightPx) {
-            final int overscanPx = cardWidthPx;
+            final int overscanPx = Math.round(cardWidthPx * 0.25f);
             final int visibleStart = getPaddingLeft() - overscanPx;
             final int visibleEnd = getWidth() - getPaddingRight() + overscanPx;
 
@@ -2464,7 +2496,11 @@ public final class AliceTabStackHelper {
                 View child = getChildAt(i);
                 if (child == null) continue;
                 final int position = getPosition(child);
-                if (position == RecyclerView.NO_POSITION) continue;
+                if (position == RecyclerView.NO_POSITION) {
+                    sStackCards.remove(child);
+                    removeAndRecycleViewAt(i, recycler);
+                    continue;
+                }
                 if (position == mDismissingPosition && mSwipeCommitted) {
                     sStackCards.remove(child);
                     removeAndRecycleViewAt(i, recycler);
@@ -2489,10 +2525,32 @@ public final class AliceTabStackHelper {
                             + getCompactToolbarHalfHeightPx(mRecyclerView)
                             + getCompactCardHeightCompensationPx(mRecyclerView) / 2;
 
-            for (int position = 0; position < itemCount; position++) {
+            final int anchor =
+                    Math.max(0, Math.min(itemCount - 1, Math.round(mProgress)));
+            int firstVisible = anchor;
+            while (firstVisible > 0
+                    && isPositionVisible(
+                            firstVisible - 1,
+                            cardWidthPx,
+                            itemCount,
+                            visibleStart,
+                            visibleEnd)) {
+                firstVisible--;
+            }
+            int lastVisible = anchor;
+            while (lastVisible < itemCount - 1
+                    && isPositionVisible(
+                            lastVisible + 1,
+                            cardWidthPx,
+                            itemCount,
+                            visibleStart,
+                            visibleEnd)) {
+                lastVisible++;
+            }
+
+            for (int position = firstVisible; position <= lastVisible; position++) {
                 if (position == mDismissingPosition && mSwipeCommitted) continue;
                 final int left = getCardLeftPx(position, cardWidthPx, itemCount);
-                if (left + cardWidthPx < visibleStart || left > visibleEnd) continue;
 
                 View child = findViewByPosition(position);
                 if (child == null) {
@@ -2506,12 +2564,25 @@ public final class AliceTabStackHelper {
                     }
                     addView(child, insertionIndex);
                 }
-                child.measure(
-                        View.MeasureSpec.makeMeasureSpec(cardWidthPx, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(
-                                cardHeightPx, View.MeasureSpec.EXACTLY));
-                layoutDecoratedWithMargins(
-                        child, left, top, left + cardWidthPx, top + cardHeightPx);
+                final boolean needsMeasure =
+                        child.getWidth() != cardWidthPx
+                                || child.getHeight() != cardHeightPx
+                                || child.isLayoutRequested();
+                if (needsMeasure) {
+                    child.measure(
+                            View.MeasureSpec.makeMeasureSpec(
+                                    cardWidthPx, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(
+                                    cardHeightPx, View.MeasureSpec.EXACTLY));
+                }
+                if (needsMeasure
+                        || child.getLeft() != left
+                        || child.getTop() != top
+                        || child.getRight() != left + cardWidthPx
+                        || child.getBottom() != top + cardHeightPx) {
+                    layoutDecoratedWithMargins(
+                            child, left, top, left + cardWidthPx, top + cardHeightPx);
+                }
                 sStackCards.put(child, true);
                 if (!isTapAnimating(child)) {
                     applyLayoutChildTransform(child, getEffectiveDistance(position));
@@ -2523,6 +2594,16 @@ public final class AliceTabStackHelper {
                 applyReorderAvoidanceTranslation(child, left);
                 applySwipeUndoDropTranslation(child, position);
             }
+        }
+
+        private boolean isPositionVisible(
+                int position,
+                int cardWidthPx,
+                int itemCount,
+                int visibleStart,
+                int visibleEnd) {
+            final int left = getCardLeftPx(position, cardWidthPx, itemCount);
+            return left + cardWidthPx >= visibleStart && left <= visibleEnd;
         }
 
         private int getCardLeftPx(int position, int cardWidthPx, int itemCount) {
@@ -2940,6 +3021,10 @@ sed -i '/^        mMediator.resetWithListOfTabs(tabs, tabGroupSyncIds, quickMode
         // Alice patch start 0036\
         // 设置里换过「标签切换器」样式的话，这里就把布局换过来（不用重启浏览器）。\
         updateAliceTabSwitcherStyleIfNeeded();\
+        // 模型绑定缩略图前先固定横向卡片尺寸，避免同一标签按临时尺寸重复解码。\
+        if (AliceTabStackHelper.isStackLayout(mRecyclerView)) {\
+            updateAliceStackCardLayout(mRecyclerView.getWidth());\
+        }\
         // Alice patch end 0036\
 ' "$path1"
 
@@ -3527,6 +3612,483 @@ sed -i 's|^import androidx.recyclerview.widget.GridLayoutManager;$|// Alice patc
 sed -i 's|^                    GridLayoutManager lm =$|                    // Alice patch start 0036\n                    LinearLayoutManager lm =|' "$path4"
 sed -i 's|^                            (GridLayoutManager) tabListRecyclerView.getLayoutManager();$|                            (LinearLayoutManager) tabListRecyclerView.getLayoutManager();\n                    // Alice patch end 0036|' "$path4"
 
+# ---------- 8.1) 横向样式：保留骨架，只预热当前标签附近 ----------
+# 上游会在隐藏 3 秒后移除所有缩略图 fetcher、30 秒后清空列表、60 秒后销毁协调器。
+# 横向样式保留协调器，但只留下当前标签左右各 RETAINED_TAB_RADIUS 张卡片的数据和视图；
+# 其余卡片按上游节奏清理，进入时再随可见范围异步加载。
+sed -i '/^import org.chromium.base.ResettersForTesting;$/a\
+// Alice patch start 0036\
+import org.chromium.base.SysUtils;\
+// Alice patch end 0036\
+' "$path8"
+
+sed -i '/^    private final MonotonicObservableSupplier<TabModel> mTabModelSupplier;$/a\
+    // Alice patch start 0036\
+    private final TabContentManager mTabContentManager;\
+    // Alice patch end 0036\
+' "$path13"
+
+sed -i '/^            mTabModelSupplier = tabModelSupplier;$/a\
+            // Alice patch start 0036\
+            mTabContentManager = tabContentManager;\
+            // Alice patch end 0036\
+' "$path13"
+
+sed -i '/^        mTrackingTabs = tabs != null;$/i\
+        // Alice patch start 0036\
+        boolean aliceWasTracking =\
+                shouldRetainAliceTabListTracking() \&\& mTrackingTabs;\
+        int alicePreviousVisualSelectedTabId = mAliceVisualSelectedTabId;\
+        // Alice patch end 0036\
+' "$path8"
+
+sed -i '/^        \/\/ TODO(crbug.com\/562590772): Remove the legacy TabModel-backed tab\/group path$/i\
+        // Alice patch start 0036\
+        boolean tabsUnchanged = tabGroupSyncIds == null \&\& areTabsUnchanged(tabs);\
+        if (aliceWasTracking \&\& tabs != null \&\& tabsUnchanged) {\
+            mInBatchReset = false;\
+            mTrackPricesOnTabsEnabledForBatch = null;\
+            int previousIndex = getIndexFromTabId(alicePreviousVisualSelectedTabId);\
+            if (previousIndex != TabModel.INVALID_TAB_INDEX) {\
+                mModelList.get(previousIndex).model.set(TabProperties.IS_SELECTED, false);\
+            }\
+            int selectedIndex = getIndexFromTabId(mAliceVisualSelectedTabId);\
+            if (selectedIndex != TabModel.INVALID_TAB_INDEX) {\
+                mModelList.get(selectedIndex).model.set(TabProperties.IS_SELECTED, true);\
+            }\
+            mLastSelectedTabListModelIndex = TabList.INVALID_TAB_INDEX;\
+            return;\
+        }\
+        // Alice patch end 0036\
+' "$path8"
+
+sed -i '/^            createTabSwitcherPaneCoordinator();$/i\
+            // Alice patch start 0036\
+            @Nullable TabSwitcherPaneCoordinator warmAliceCoordinator =\
+                    mTabSwitcherPaneCoordinatorSupplier.get();\
+            boolean reuseAliceTabList =\
+                    warmAliceCoordinator != null\
+                            \&\& shouldRetainAliceTabSwitcherCoordinator()\
+                            \&\& warmAliceCoordinator.isAliceTabListTracking();\
+            // Alice patch end 0036\
+' "$path4"
+
+sed -i 's|^            showAllTabs();$|            // Alice patch start 0036\
+            if (reuseAliceTabList) {\
+                assumeNonNull(warmAliceCoordinator).resumeAliceTabList();\
+            } else {\
+                showAllTabs();\
+            }\
+            // Alice patch end 0036|' "$path4"
+
+sed -i 's|^    private final Runnable mDestroyCoordinatorRunnable = this::destroyTabSwitcherPaneCoordinator;$|    // Alice patch start 0036\n    private final Runnable mDestroyCoordinatorRunnable = this::destroyCoordinatorAfterDelay;\n    // Alice patch end 0036|' "$path4"
+
+sed -i '/^    private void softCleanupInternal() {$/i\
+    // Alice patch start 0036\
+    /** 横向牌堆保留轻量骨架；低内存设备继续使用上游完整清理。 */\
+    private boolean shouldRetainAliceTabSwitcherCoordinator() {\
+        return !SysUtils.isLowEndDevice()\
+                \&\& AliceTabStackHelper.getEffectiveStyle()\
+                        == AliceTabStackHelper.STYLE_HORIZONTAL;\
+    }\
+\
+    // Alice patch end 0036\
+' "$path4"
+
+sed -i 's|^        coordinator.softCleanup();$|        // Alice patch start 0036\
+        if (shouldRetainAliceTabSwitcherCoordinator()) {\
+            coordinator.softCleanupNearCurrent();\
+        } else {\
+            coordinator.softCleanup();\
+        }\
+        // Alice patch end 0036|' "$path4"
+
+sed -i 's|^        coordinator.hardCleanup();$|        // Alice patch start 0036\
+        if (shouldRetainAliceTabSwitcherCoordinator()) {\
+            coordinator.softCleanupNearCurrent();\
+            return;\
+        }\
+        // Alice patch end 0036\
+        coordinator.hardCleanup();|' "$path4"
+
+sed -i '/^    private void removeDelayedCallbacks() {$/i\
+    // Alice patch start 0036\
+    private void destroyCoordinatorAfterDelay() {\
+        if (shouldRetainAliceTabSwitcherCoordinator()) return;\
+        destroyTabSwitcherPaneCoordinator();\
+    }\
+    // Alice patch end 0036\
+\
+' "$path4"
+
+sed -i '/^    void updateTab(int index, Tab tab, boolean isUpdatingId, boolean quickMode) {$/i\
+    // Alice patch start 0036\
+    /** 清理当前标签附近以外的缩略图和 favicon，避免隐藏期间保留全部标签数据。 */\
+    void softCleanupNearCurrent() {\
+        assert !mTrackingTabs || shouldRetainAliceTabListTracking();\
+        @Nullable TabModel tabModel = mCurrentTabModelSupplier.get();\
+        @Nullable Tab currentTab =\
+                tabModel == null ? null : tabModel.getCurrentTabSupplier().get();\
+        int currentIndex =\
+                currentTab == null\
+                        ? TabModel.INVALID_TAB_INDEX\
+                        : getIndexFromTabId(currentTab.getId());\
+        if (currentIndex == TabModel.INVALID_TAB_INDEX) {\
+            for (int i = 0; i < mModelList.size(); i++) {\
+                PropertyModel model = mModelList.get(i).model;\
+                if (TabProperties.isTabOrTabGroup(model)) {\
+                    updateThumbnailFetcher(model, Tab.INVALID_TAB_ID);\
+                    model.set(TabProperties.FAVICON_FETCHER, null);\
+                }\
+            }\
+            return;\
+        }\
+\
+        int firstRetained =\
+                Math.max(\
+                        0,\
+                        currentIndex - AliceTabStackHelper.RETAINED_TAB_RADIUS);\
+        int lastRetained =\
+                Math.min(\
+                        mModelList.size() - 1,\
+                        currentIndex + AliceTabStackHelper.RETAINED_TAB_RADIUS);\
+        for (int i = 0; i < mModelList.size(); i++) {\
+            if (i >= firstRetained \&\& i <= lastRetained) continue;\
+            PropertyModel model = mModelList.get(i).model;\
+            if (TabProperties.isTabOrTabGroup(model)) {\
+                updateThumbnailFetcher(model, Tab.INVALID_TAB_ID);\
+                model.set(TabProperties.FAVICON_FETCHER, null);\
+            }\
+        }\
+    }\
+\
+    private boolean shouldRetainAliceTabListTracking() {\
+        return mAliceStackStyle\
+                \&\& mTabListConfig.dataProvider == null\
+                \&\& !SysUtils.isLowEndDevice();\
+    }\
+\
+    /** @return 横向牌堆是否正在直接跟踪当前 TabModel，可跳过重入时的全量 reset。 */\
+    boolean isAliceTabListTracking() {\
+        return shouldRetainAliceTabListTracking() \&\& mTrackingTabs;\
+    }\
+\
+    /** 重入时只刷新当前选中卡，不重建全部标签模型。 */\
+    void resumeAliceTabList() {\
+        if (!isAliceTabListTracking()) return;\
+        @Nullable TabModel tabModel = mCurrentTabModelSupplier.get();\
+        @Nullable Tab currentTab =\
+                tabModel == null ? null : tabModel.getCurrentTabSupplier().get();\
+        if (currentTab == null) return;\
+\
+        if (currentTab.getId() != mAliceVisualSelectedTabId) {\
+            int previousIndex = getIndexFromTabId(mAliceVisualSelectedTabId);\
+            if (previousIndex != TabModel.INVALID_TAB_INDEX) {\
+                mModelList.get(previousIndex).model.set(TabProperties.IS_SELECTED, false);\
+            }\
+            mAliceVisualSelectedTabId = currentTab.getId();\
+            int selectedIndex = getIndexFromTabId(mAliceVisualSelectedTabId);\
+            if (selectedIndex != TabModel.INVALID_TAB_INDEX) {\
+                mModelList.get(selectedIndex).model.set(TabProperties.IS_SELECTED, true);\
+            }\
+            mLastSelectedTabListModelIndex = TabList.INVALID_TAB_INDEX;\
+        }\
+\
+        int currentIndex = getIndexFromTabId(currentTab.getId());\
+        if (currentIndex == TabModel.INVALID_TAB_INDEX) return;\
+\
+        final int generation = ++mAliceRestoreGeneration;\
+        restoreAliceTabCardAt(generation, currentIndex);\
+\
+        List<Integer> modelIndices = new ArrayList<>(mModelList.size());\
+        for (int distance = 0;\
+                distance < mModelList.size() \&\& modelIndices.size() < mModelList.size();\
+                distance++) {\
+            addAliceRestoreIndex(modelIndices, currentIndex - distance);\
+            if (distance > 0) {\
+                addAliceRestoreIndex(modelIndices, currentIndex + distance);\
+            }\
+        }\
+        mAlicePendingRestoreModelIndices = modelIndices;\
+        mAlicePendingRestoreGeneration = generation;\
+    }\
+\
+    /** 显示动画结束后再分帧恢复远端标签，避免和过渡动画争抢主线程。 */\
+    void restoreAliceTabsAfterAnimation() {\
+        @Nullable List<Integer> modelIndices = mAlicePendingRestoreModelIndices;\
+        mAlicePendingRestoreModelIndices = null;\
+        if (modelIndices == null || !isAliceTabListTracking()) return;\
+        int generation = mAlicePendingRestoreGeneration;\
+        AliceTabStackHelper.postOnNextFrame(\
+                () -> restoreAliceTabCardsAt(generation, modelIndices, /* restoreIndex= */ 0));\
+    }\
+\
+    /** 当前标签截图完成后替换当前卡片 fetcher，避免继续显示旧缓存。 */\
+    void refreshAliceCurrentThumbnail() {\
+        if (!isAliceTabListTracking()) return;\
+        @Nullable TabModel tabModel = mCurrentTabModelSupplier.get();\
+        @Nullable Tab currentTab =\
+                tabModel == null ? null : tabModel.getCurrentTabSupplier().get();\
+        if (currentTab == null) return;\
+        int currentIndex = getIndexFromTabId(currentTab.getId());\
+        if (currentIndex == TabModel.INVALID_TAB_INDEX) return;\
+        updateThumbnailFetcher(mModelList.get(currentIndex).model, currentTab.getId());\
+    }\
+\
+    private void addAliceRestoreIndex(List<Integer> modelIndices, int modelIndex) {\
+        if (!mModelList.isValidIndex(modelIndex)) return;\
+        if (!TabProperties.isTabOrTabGroup(mModelList.get(modelIndex).model)) return;\
+        if (modelIndices.contains(modelIndex)) return;\
+        modelIndices.add(modelIndex);\
+    }\
+\
+    private void restoreAliceTabCardsAt(\
+            int generation, List<Integer> modelIndices, int restoreIndex) {\
+        if (!isAliceTabListTracking()\
+                || generation != mAliceRestoreGeneration\
+                || restoreIndex >= modelIndices.size()) {\
+            return;\
+        }\
+        restoreAliceTabCardAt(generation, modelIndices.get(restoreIndex));\
+        AliceTabStackHelper.postOnNextFrame(\
+                () -> restoreAliceTabCardsAt(generation, modelIndices, restoreIndex + 1));\
+    }\
+\
+    private void restoreAliceTabCardAt(int generation, int modelIndex) {\
+        if (!isAliceTabListTracking()\
+                || generation != mAliceRestoreGeneration\
+                || !mModelList.isValidIndex(modelIndex)) {\
+            return;\
+        }\
+        PropertyModel model = mModelList.get(modelIndex).model;\
+        if (!TabProperties.isTabOrTabGroup(model)) return;\
+        int tabId = model.get(TAB_ID);\
+        @Nullable TabModel tabModel = mCurrentTabModelSupplier.get();\
+        @Nullable Tab tab = tabModel == null ? null : tabModel.getTabById(tabId);\
+        if (tab == null) return;\
+        updateFaviconForTab(model, tab, null, null);\
+        if (model.get(THUMBNAIL_FETCHER) == null) {\
+            updateThumbnailFetcher(model, tabId);\
+        }\
+    }\
+\
+    /** 按离当前标签的距离串行预取缩略图，避免异步结果集中回到主线程。 */\
+    void prefetchAliceThumbnails(int maxCount) {\
+        if (!mAliceStackStyle || mThumbnailProvider == null || maxCount <= 0) return;\
+\
+        @Nullable TabModel tabModel = mCurrentTabModelSupplier.get();\
+        @Nullable Tab currentTab =\
+                tabModel == null ? null : tabModel.getCurrentTabSupplier().get();\
+        @Nullable Size thumbnailSize = mDefaultGridCardSize;\
+        int currentIndex =\
+                currentTab == null\
+                        ? TabModel.INVALID_TAB_INDEX\
+                        : getIndexFromTabId(currentTab.getId());\
+        if (tabModel == null\
+                || currentTab == null\
+                || thumbnailSize == null\
+                || currentIndex == TabModel.INVALID_TAB_INDEX) {\
+            return;\
+        }\
+\
+        List<Integer> tabIds = new ArrayList<>(maxCount);\
+        for (int distance = 0;\
+                distance < mModelList.size() \&\& tabIds.size() < maxCount;\
+                distance++) {\
+            addAlicePrefetchTabId(tabIds, currentIndex - distance);\
+            if (distance > 0) {\
+                addAlicePrefetchTabId(tabIds, currentIndex + distance);\
+            }\
+        }\
+        if (tabIds.isEmpty()) return;\
+\
+        final int generation = ++mAlicePrefetchGeneration;\
+        final Size size = thumbnailSize;\
+        final int selectedTabId = currentTab.getId();\
+        final ThumbnailProvider provider = assumeNonNull(mThumbnailProvider);\
+        AliceTabStackHelper.postOnNextFrame(\
+                () ->\
+                        prefetchAliceThumbnailAt(\
+                                generation,\
+                                tabIds,\
+                                /* prefetchIndex= */ 0,\
+                                size,\
+                                selectedTabId,\
+                                provider,\
+                                tabModel));\
+    }\
+\
+    private void addAlicePrefetchTabId(List<Integer> tabIds, int modelIndex) {\
+        if (!mModelList.isValidIndex(modelIndex)) return;\
+        PropertyModel model = mModelList.get(modelIndex).model;\
+        if (!TabProperties.isTabOrTabGroup(model) || TabProperties.isTabGroupHeader(model)) {\
+            return;\
+        }\
+        int tabId = model.get(TAB_ID);\
+        if (tabId == Tab.INVALID_TAB_ID || tabIds.contains(tabId)) return;\
+        tabIds.add(tabId);\
+    }\
+\
+    private void prefetchAliceThumbnailAt(\
+            int generation,\
+            List<Integer> tabIds,\
+            int prefetchIndex,\
+            Size thumbnailSize,\
+            int selectedTabId,\
+            ThumbnailProvider thumbnailProvider,\
+            TabModel tabModel) {\
+        if (!mAliceStackStyle\
+                || generation != mAlicePrefetchGeneration\
+                || !mTrackingTabs\
+                || prefetchIndex >= tabIds.size()) {\
+            return;\
+        }\
+\
+        int tabId = tabIds.get(prefetchIndex);\
+        Runnable prefetchNext =\
+                () ->\
+                        prefetchAliceThumbnailAt(\
+                                generation,\
+                                tabIds,\
+                                prefetchIndex + 1,\
+                                thumbnailSize,\
+                                selectedTabId,\
+                                thumbnailProvider,\
+                                tabModel);\
+        if (tabModel.getTabById(tabId) == null) {\
+            AliceTabStackHelper.postOnNextFrame(prefetchNext);\
+            return;\
+        }\
+\
+        thumbnailProvider.getTabThumbnailWithCallback(\
+                MultiThumbnailMetadata.createMetadataForSingleTab(tabId),\
+                thumbnailSize,\
+                tabId == selectedTabId,\
+                ignored -> AliceTabStackHelper.postOnNextFrame(prefetchNext));\
+    }\
+    // Alice patch end 0036\
+\
+' "$path8"
+
+sed -i '/^    void prepareHiding() {$/a\
+        // Alice patch start 0036\
+        mAlicePrefetchGeneration++;\
+        mAliceRestoreGeneration++;\
+        mAlicePendingRestoreModelIndices = null;\
+        if (shouldRetainAliceTabListTracking()) return;\
+        // Alice patch end 0036\
+' "$path8"
+
+sed -i '/^    void prepareTabListView() {$/a\
+        // Alice patch start 0036\
+        AliceTabStackHelper.restoreViewCacheForVisibleSwitcher(mRecyclerView);\
+        // Alice patch end 0036\
+' "$path1"
+
+sed -i '/^    void softCleanup() {$/,/^    }$/ s|^    }$|    }\
+\
+    // Alice patch start 0036\
+    /** 横向牌堆隐藏后只清理当前标签附近的缓存，并缩减 ViewHolder。 */\
+    void softCleanupNearCurrent() {\
+        AliceTabStackHelper.trimViewCacheForHiddenSwitcher(mRecyclerView);\
+        mMediator.softCleanupNearCurrent();\
+    }\
+    // Alice patch end 0036|' "$path1"
+
+sed -i '/^    private void registerLayoutChangeListener() {$/i\
+    // Alice patch start 0036\
+    /** 在显示动画结束后按距离异步预热缩略图。 */\
+    void prefetchAliceThumbnails() {\
+        mMediator.prefetchAliceThumbnails(AliceTabStackHelper.PREFETCH_TAB_COUNT);\
+    }\
+\
+    /** @return 横向牌堆是否可直接复用当前已跟踪的 TabModel。 */\
+    boolean isAliceTabListTracking() {\
+        return mMediator.isAliceTabListTracking();\
+    }\
+\
+    /** 跳过全量 reset，只同步重入时可能变化的当前选中卡。 */\
+    void resumeAliceTabList() {\
+        mMediator.resumeAliceTabList();\
+    }\
+\
+    /** 当前标签截图更新后刷新卡片 fetcher。 */\
+    void refreshAliceCurrentThumbnail() {\
+        mMediator.refreshAliceCurrentThumbnail();\
+    }\
+\
+    /** 显示动画结束后分帧恢复远端标签的轻量卡片数据。 */\
+    void restoreAliceTabsAfterAnimation() {\
+        mMediator.restoreAliceTabsAfterAnimation();\
+    }\
+    // Alice patch end 0036\
+\
+' "$path1"
+
+sed -i '/^    public void softCleanup() {$/,/^    }$/ s|^    }$|    }\
+\
+    // Alice patch start 0036\
+    /** 只清理当前标签附近的缩略图数据，保留横向牌堆协调器。 */\
+    public void softCleanupNearCurrent() {\
+        mTabListCoordinator.softCleanupNearCurrent();\
+    }\
+    // Alice patch end 0036|' "$path13"
+
+sed -i '/^    \/\*\* Performs hard cleanup which saves price drop information\. \*\/$/i\
+    // Alice patch start 0036\
+    /** 在显示动画结束后异步预热当前标签附近的缩略图。 */\
+    public void prefetchAliceThumbnails() {\
+        mTabListCoordinator.prefetchAliceThumbnails();\
+    }\
+\
+    /** 捕获当前标签的新截图，并在完成后刷新当前卡片。 */\
+    public void refreshAliceCurrentTabPreview() {\
+        @Nullable TabModel tabModel = mTabModelSupplier.get();\
+        @Nullable Tab currentTab =\
+                tabModel == null ? null : tabModel.getCurrentTabSupplier().get();\
+        if (currentTab == null) return;\
+        mTabContentManager.cacheTabThumbnailWithCallback(\
+                currentTab,\
+                /* returnBitmap= */ false,\
+                ignored -> {\
+                    if (mIsVisibleSupplier.get()) {\
+                        mTabListCoordinator.refreshAliceCurrentThumbnail();\
+                    }\
+                });\
+    }\
+\
+    /** 显示动画结束后分帧恢复远端标签数据。 */\
+    public void restoreAliceTabsAfterAnimation() {\
+        mTabListCoordinator.restoreAliceTabsAfterAnimation();\
+    }\
+\
+    /** @return 横向牌堆是否可直接复用当前已跟踪的标签列表。 */\
+    public boolean isAliceTabListTracking() {\
+        return mTabListCoordinator.isAliceTabListTracking();\
+    }\
+\
+    /** 重入时跳过全量标签 reset。 */\
+    public void resumeAliceTabList() {\
+        mTabListCoordinator.resumeAliceTabList();\
+    }\
+    // Alice patch end 0036\
+\
+' "$path13"
+
+sed -i '/^                    mIsAnimatingSupplier.set(false);$/a\
+                    // Alice patch start 0036\
+                    @Nullable TabSwitcherPaneCoordinator coordinator =\
+                            mTabSwitcherPaneCoordinatorSupplier.get();\
+                    if (mIsVisibleSupplier.get()\
+                            \&\& coordinator != null\
+                            \&\& shouldRetainAliceTabSwitcherCoordinator()) {\
+                        coordinator.restoreAliceTabsAfterAnimation();\
+                        coordinator.refreshAliceCurrentTabPreview();\
+                        coordinator.prefetchAliceThumbnails();\
+                    }\
+                    // Alice patch end 0036\
+' "$path4"
+
 # 小窗中 Hub 和卡片必须使用同一套视图全局变换坐标；自由窗口下
 # getGlobalVisibleRect() 与 transformMatrixToGlobal() 可能混用窗口和屏幕坐标。
 sed -i '/^                    Rect hubRect = new Rect();$/a\
@@ -3545,7 +4107,7 @@ sed -i '/^                    Rect hubRect = new Rect();$/a\
                     // Alice patch end 0036\
 ' "$path4"
 
-# ---------- 8.1) TabGridView：横向牌堆不复用上游选中/悬停缩放动画 ----------
+# ---------- 8.2) TabGridView：横向牌堆不复用上游选中/悬停缩放动画 ----------
 sed -i '/^    void scaleTabGridCardView(@AnimationStatus int status) {$/a\
         // Alice patch start 0036\
         // 横向牌堆统一控制缩放，避免首次布局后上游选中态动画覆盖牌堆缩放。\
@@ -3568,7 +4130,7 @@ sed -i '/^    public static void onViewRecycled(PropertyModel model, View view) 
         // Alice patch end 0036\
 ' "$path18"
 
-# ---------- 8.2) TabSwitcherPaneCoordinator：点击后跟随 Hub 动画进度 ----------
+# ---------- 8.3) TabSwitcherPaneCoordinator：点击后跟随 Hub 动画进度 ----------
 sed -i '/^    private void onVisibilityChanged(boolean visible) {$/i\
     // Alice patch start 0036\
     /** 从当前标签卡片启动离开 Hub 时的邻卡避让动画。 */\
@@ -3838,6 +4400,16 @@ sed -i '/^    private @Nullable GridLayoutManager mGridLayoutManager;$/a\
     // Alice patch start 0036\
     /** 横向堆叠样式下没有可用的网格布局，跳过所有网格相关逻辑。 */\
     private boolean mAliceStackStyle;\
+\
+    /** 每次显示或隐藏都递增，用于终止过期的缩略图预取。 */\
+    private int mAlicePrefetchGeneration;\
+\
+    /** 每次显示或隐藏都递增，用于终止过期的卡片数据恢复。 */\
+    private int mAliceRestoreGeneration;\
+\
+    /** 等显示动画结束后再恢复的标签模型索引。 */\
+    private @Nullable List<Integer> mAlicePendingRestoreModelIndices;\
+    private int mAlicePendingRestoreGeneration;\
 \
     void setAliceStackStyle(boolean enabled) {\
         mAliceStackStyle = enabled;\
