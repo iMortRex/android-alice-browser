@@ -1,5 +1,5 @@
 #!/bin/bash
-# 标签预览：在网页快照中合成底部工具栏和系统导航栏区域。
+# 标签预览：在网页快照中合成底部工具栏和系统导航栏区域，合成与复制放到后台串行执行。
 
 set -e
 
@@ -55,12 +55,18 @@ import org.chromium.ui.base.ViewUtils;\
 // Alice patch end 0040' "$path1"
 
 # 导入集合类型，用于跟踪合成状态和等待中的请求。
-sed -i '/^import java\.util\.List;$/a\
+sed -i '/^import java\.util\.List;$/i\
 // Alice patch start 0040\
 import java.util.HashMap;\
 import java.util.HashSet;\
+// Alice patch end 0040\
+' "$path1"
+
+sed -i '/^import java\.util\.List;$/a\
+// Alice patch start 0040\
 import java.util.Map;\
 import java.util.Set;\
+import java.util.WeakHashMap;\
 // Alice patch end 0040' "$path1"
 
 sed -i '/^import org\.chromium\.base\.task\.PostTask;$/a\
@@ -94,14 +100,34 @@ sed -i '/^    private final ArrayList<ThumbnailChangeListener> mListeners = new 
     private final SequencedTaskRunner mAliceThumbnailCopyTaskRunner =\
             PostTask.createSequencedTaskRunner(TaskTraits.BEST_EFFORT_MAY_BLOCK);\
     private static final int ALICE_COMPOSITED_THUMBNAIL_CACHE_SIZE = 16;\
+    private static final int ALICE_PREFETCHED_THUMBNAIL_CACHE_SIZE = 16;\
     private final LruCache<Integer, Bitmap> mAliceCompositedThumbnails =\
             new LruCache<>(ALICE_COMPOSITED_THUMBNAIL_CACHE_SIZE);\
-    private @Nullable Bitmap mAliceLastToolbarBitmap;\
+    private final LruCache<Integer, Bitmap> mAlicePrefetchedThumbnails =\
+            new LruCache<>(ALICE_PREFETCHED_THUMBNAIL_CACHE_SIZE);\
+    // 只有这些 Bitmap 已完成工具栏离屏合成；弱键随缓存替换自然失效。\
+    private final Map<Bitmap, Boolean> mAliceToolbarCompositedBitmaps =\
+            new WeakHashMap<>();\
     // Alice patch end 0040' "$path1"
 
 # 注入工具栏查找、捕获、合成和异步回读辅助方法。
 sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
     // Alice patch start 0040\
+    private static class AliceToolbarComposition {\
+        final int mNavigationBarsBottomInsetPx;\
+        final int mToolbarBackgroundColor;\
+        final boolean mToolbarOnBottom;\
+\
+        AliceToolbarComposition(\
+                int navigationBarsBottomInsetPx,\
+                int toolbarBackgroundColor,\
+                boolean toolbarOnBottom) {\
+            mNavigationBarsBottomInsetPx = navigationBarsBottomInsetPx;\
+            mToolbarBackgroundColor = toolbarBackgroundColor;\
+            mToolbarOnBottom = toolbarOnBottom;\
+        }\
+    }\
+\
     private static class AlicePendingThumbnailRequest {\
         final Size mThumbnailSize;\
         final Callback<@Nullable Bitmap> mCallback;\
@@ -142,7 +168,10 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
     }\
 \
     private void getAliceThumbnailFromDisk(\
-            int tabId, Size thumbnailSize, Callback<@Nullable Bitmap> callback) {\
+            int tabId,\
+            Size thumbnailSize,\
+            Callback<@Nullable Bitmap> callback,\
+            boolean returnSharedBitmap) {\
         AliceThumbnailReadKey key = new AliceThumbnailReadKey(tabId, thumbnailSize);\
         List<Callback<@Nullable Bitmap>> pending =\
                 mAlicePendingDiskThumbnailRequests.get(key);\
@@ -159,22 +188,65 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
                 thumbnailSize,\
                 (bitmap) -> {\
                     if (bitmap == null) {\
-                        finishAliceThumbnailRead(key, callback, null);\
+                        JniUniquePtr<NativeTabContentManager> nativePtr =\
+                                mNativeTabContentManager;\
+                        if (nativePtr == null) {\
+                            finishAliceThumbnailRead(key, callback, null);\
+                            return;\
+                        }\
+                        TabContentManagerJni.get()\
+                                .getEtc1TabThumbnail(\
+                                        nativePtr,\
+                                        tabId,\
+                                        (fallbackBitmap) ->\
+                                                cacheAliceDiskThumbnail(\
+                                                        tabId,\
+                                                        key,\
+                                                        callback,\
+                                                        returnSharedBitmap,\
+                                                        fallbackBitmap));\
                         return;\
                     }\
-                    mAliceThumbnailCopyTaskRunner.execute(\
+                    cacheAliceDiskThumbnail(\
+                            tabId,\
+                            key,\
+                            callback,\
+                            returnSharedBitmap,\
+                            bitmap);\
+                });\
+    }\
+\
+    private void cacheAliceDiskThumbnail(\
+            int tabId,\
+            AliceThumbnailReadKey key,\
+            Callback<@Nullable Bitmap> callback,\
+            boolean returnSharedBitmap,\
+            @Nullable Bitmap bitmap) {\
+        if (bitmap == null) {\
+            finishAliceThumbnailRead(key, callback, null);\
+            return;\
+        }\
+        if (returnSharedBitmap) {\
+            PostTask.postTask(\
+                    TaskTraits.UI_USER_VISIBLE,\
+                    () -> {\
+                        mAlicePrefetchedThumbnails.put(tabId, bitmap);\
+                        finishAliceThumbnailRead(key, callback, bitmap);\
+                    });\
+            return;\
+        }\
+        mAliceThumbnailCopyTaskRunner.execute(\
+                () -> {\
+                    @Nullable Bitmap cachedBitmap =\
+                            copyAliceCompositedThumbnail(bitmap);\
+                    PostTask.postTask(\
+                            TaskTraits.UI_USER_VISIBLE,\
                             () -> {\
-                                @Nullable Bitmap cachedBitmap =\
-                                        copyAliceCompositedThumbnail(bitmap);\
-                                PostTask.postTask(\
-                                        TaskTraits.UI_USER_VISIBLE,\
-                                        () -> {\
-                                            if (cachedBitmap != null) {\
-                                                mAliceCompositedThumbnails.put(\
-                                                        tabId, cachedBitmap);\
-                                            }\
-                                            finishAliceThumbnailRead(key, callback, bitmap);\
-                                        });\
+                                if (cachedBitmap != null) {\
+                                    mAliceCompositedThumbnails.put(\
+                                            tabId, cachedBitmap);\
+                                }\
+                                finishAliceThumbnailRead(key, callback, bitmap);\
                             });\
                 });\
     }\
@@ -213,42 +285,184 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
         }\
     }\
 \
-    private void rememberAliceToolbarBitmap(Bitmap bitmap) {\
-        @Nullable Bitmap copy = copyAliceCompositedThumbnail(bitmap);\
-        if (copy == null) return;\
-        @Nullable Bitmap previous = mAliceLastToolbarBitmap;\
-        mAliceLastToolbarBitmap = copy;\
-        if (previous != null) previous.recycle();\
+    private @Nullable Bitmap createAliceEtc1CacheBitmap(@Nullable Bitmap bitmap) {\
+        if (bitmap == null || bitmap.getConfig() == Bitmap.Config.ARGB_8888) {\
+            return bitmap;\
+        }\
+        try {\
+            return bitmap.copy(Bitmap.Config.ARGB_8888, false);\
+        } catch (OutOfMemoryError ex) {\
+            return null;\
+        }\
     }\
 \
-    private void finishAliceCompositedThumbnail(Tab tab, @Nullable Bitmap bitmap) {\
+    private void recycleAliceEtc1CacheBitmap(\
+            @Nullable Bitmap source, @Nullable Bitmap etc1CacheBitmap) {\
+        if (etc1CacheBitmap == null\
+                || etc1CacheBitmap == source\
+                || etc1CacheBitmap.isRecycled()) {\
+            return;\
+        }\
+        mAliceThumbnailCopyTaskRunner.execute(etc1CacheBitmap::recycle);\
+    }\
+\
+    private void markAliceToolbarComposited(Bitmap bitmap) {\
+        mAliceToolbarCompositedBitmaps.put(bitmap, true);\
+    }\
+\
+    private boolean isAliceToolbarComposited(@Nullable Bitmap bitmap) {\
+        return bitmap != null \&\& mAliceToolbarCompositedBitmaps.containsKey(bitmap);\
+    }\
+\
+    private void completeAliceThumbnailAsync(\
+            Tab tab,\
+            @Nullable Bitmap bitmap,\
+            @Nullable AliceToolbarComposition toolbarComposition,\
+            @Nullable Bitmap toolbarBitmap,\
+            boolean deferCache,\
+            float thumbnailScale,\
+            long startTime,\
+            boolean returnBitmap,\
+            @Nullable Callback<@Nullable Bitmap> callback) {\
+        mAliceThumbnailCopyTaskRunner.execute(\
+                () -> {\
+                    @Nullable Bitmap finalBitmap = bitmap;\
+                    boolean aliceToolbarComposed = false;\
+                    if (bitmap != null\
+                            \&\& toolbarComposition != null\
+                            \&\& toolbarBitmap != null) {\
+                        @Nullable Bitmap composited =\
+                                addAliceToolbarToThumbnail(\
+                                        bitmap, toolbarComposition, toolbarBitmap);\
+                        if (composited != null) {\
+                            bitmap.recycle();\
+                            finalBitmap = composited;\
+                            aliceToolbarComposed = true;\
+                        }\
+                    }\
+                    if (toolbarBitmap != null) toolbarBitmap.recycle();\
+                    @Nullable Bitmap result = finalBitmap;\
+                    @Nullable Bitmap etc1CacheBitmap =\
+                            deferCache ? createAliceEtc1CacheBitmap(result) : null;\
+                    boolean toolbarComposed = aliceToolbarComposed;\
+                    PostTask.postTask(\
+                            TaskTraits.UI_USER_VISIBLE,\
+                            () ->\
+                                    finishAliceCompositedThumbnail(\
+                                            tab,\
+                                            result,\
+                                            etc1CacheBitmap,\
+                                            deferCache,\
+                                            toolbarComposed,\
+                                            thumbnailScale,\
+                                            startTime,\
+                                            returnBitmap,\
+                                            callback));\
+                });\
+    }\
+\
+    private void finishAliceCompositedThumbnail(\
+            Tab tab,\
+            @Nullable Bitmap bitmap,\
+            @Nullable Bitmap etc1CacheBitmap,\
+            boolean deferCache,\
+            boolean toolbarComposed,\
+            float thumbnailScale,\
+            long startTime,\
+            boolean returnBitmap,\
+            @Nullable Callback<@Nullable Bitmap> callback) {\
         int tabId = tab.getId();\
         mAliceCompositingTabIds.remove(tabId);\
         List<AlicePendingThumbnailRequest> requests =\
                 mAlicePendingThumbnailRequests.remove(tabId);\
-        @Nullable Bitmap immediateBitmap = null;\
-        if (bitmap != null) {\
-            immediateBitmap = copyAliceCompositedThumbnail(bitmap);\
+        boolean tabExists = mTabFinder == null || mTabFinder.getTabById(tabId) != null;\
+        if (!tabExists) {\
+            if (requests != null) {\
+                for (AlicePendingThumbnailRequest request : requests) {\
+                    Callback.runNullSafe(request.mCallback, null);\
+                }\
+            }\
+            Callback.runNullSafe(callback, null);\
+            recycleAliceEtc1CacheBitmap(bitmap, etc1CacheBitmap);\
+            if (bitmap != null) {\
+                mAliceThumbnailCopyTaskRunner.execute(bitmap::recycle);\
+            }\
+            return;\
         }\
-        if (immediateBitmap != null) {\
-            mAliceCompositedThumbnails.put(tabId, immediateBitmap);\
+        boolean cacheOwnsBitmap = false;\
+        boolean requiresToolbar = shouldCaptureAliceToolbar();\
+        if (bitmap != null \&\& deferCache) {\
+            if (!requiresToolbar || toolbarComposed) {\
+                mAliceCompositedThumbnails.put(tabId, bitmap);\
+                if (toolbarComposed) markAliceToolbarComposited(bitmap);\
+            }\
+            JniUniquePtr<NativeTabContentManager> nativePtr = mNativeTabContentManager;\
+            if (nativePtr != null) {\
+                Bitmap nativeCacheBitmap =\
+                        etc1CacheBitmap != null\
+                                ? etc1CacheBitmap\
+                                : assumeNonNull(bitmap);\
+                TabContentManagerJni.get()\
+                        .cacheTabWithBitmap(\
+                                nativePtr, tab, nativeCacheBitmap, thumbnailScale);\
+            }\
+            cacheOwnsBitmap = true;\
         }\
-        if (requests == null || requests.isEmpty()) return;\
-        for (AlicePendingThumbnailRequest request : requests) {\
-            if (immediateBitmap == null) {\
-                getTabThumbnailFromDisk(\
-                        tabId, request.mThumbnailSize, request.mCallback);\
-            } else {\
-                @Nullable Bitmap callbackBitmap =\
-                        copyAliceCompositedThumbnail(immediateBitmap);\
-                if (callbackBitmap == null) {\
+        recycleAliceEtc1CacheBitmap(bitmap, etc1CacheBitmap);\
+        if (requests != null) {\
+            for (AlicePendingThumbnailRequest request : requests) {\
+                if (bitmap == null) {\
                     getTabThumbnailFromDisk(\
                             tabId, request.mThumbnailSize, request.mCallback);\
                 } else {\
-                    Callback.runNullSafe(request.mCallback, callbackBitmap);\
+                    copyAliceCompositedThumbnailAsync(bitmap, request.mCallback);\
                 }\
             }\
         }\
+        if (bitmap != null) {\
+            long durationMs = SystemClock.elapsedRealtime() - startTime;\
+            RecordHistogram.recordTimesHistogram(\
+                    String.format(UMA_THUMBNAIL_CAPTURE_DURATION_FORMAT, "WebContent"),\
+                    durationMs);\
+        }\
+        if (returnBitmap \&\& bitmap != null \&\& callback != null) {\
+            copyAliceCompositedThumbnailAsync(bitmap, callback);\
+        } else {\
+            Callback.runNullSafe(callback, null);\
+        }\
+        if (bitmap != null \&\& !cacheOwnsBitmap) {\
+            mAliceThumbnailCopyTaskRunner.execute(bitmap::recycle);\
+        }\
+    }\
+\
+    private @Nullable AliceToolbarComposition createAliceToolbarComposition(\
+            @Nullable View toolbarView) {\
+        Activity activity = ContextUtils.activityFromContext(mContext);\
+        if (activity == null) return null;\
+        @Nullable View insetRoot =\
+                toolbarView != null\
+                        ? toolbarView.getRootView()\
+                        : activity.getWindow().getDecorView();\
+        WindowInsetsCompat insets =\
+                insetRoot == null ? null : ViewCompat.getRootWindowInsets(insetRoot);\
+        int navigationBarsBottomInsetPx =\
+                insets == null\
+                        ? 0\
+                        : insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom;\
+        int toolbarBackgroundColor = 0;\
+        if (toolbarView != null\
+                \&\& toolbarView.getBackground()\
+                        instanceof android.graphics.drawable.ColorDrawable) {\
+            toolbarBackgroundColor =\
+                    ((android.graphics.drawable.ColorDrawable) toolbarView.getBackground())\
+                            .getColor();\
+        }\
+        boolean toolbarOnBottom =\
+                mBrowserControlsStateProvider != null\
+                        \&\& mBrowserControlsStateProvider.getControlsPosition()\
+                                == BrowserControlsStateProvider.ControlsPosition.BOTTOM;\
+        return new AliceToolbarComposition(\
+                navigationBarsBottomInsetPx, toolbarBackgroundColor, toolbarOnBottom);\
     }\
 \
     private @Nullable View findAliceToolbarView(View view) {\
@@ -324,13 +538,6 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
         }\
     }\
 \
-    private boolean isAliceHorizontalTabSwitcher() {\
-        int style =\
-                ContextUtils.getAppSharedPreferences()\
-                        .getInt("alice_tab_switcher_style", 3);\
-        return style == 2 || style == 3;\
-    }\
-\
     private boolean shouldCaptureAliceToolbar() {\
         return mBrowserControlsStateProvider != null\
                 \&\& mBrowserControlsStateProvider.getControlsPosition()\
@@ -372,35 +579,18 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
     }\
 \
     private @Nullable Bitmap addAliceToolbarToThumbnail(\
-            Bitmap thumbnail, @Nullable View toolbarView, Bitmap toolbarBitmap) {\
+            Bitmap thumbnail,\
+            AliceToolbarComposition toolbarComposition,\
+            Bitmap toolbarBitmap) {\
         try {\
             float scale = thumbnail.getWidth() / (float) toolbarBitmap.getWidth();\
-            int navigationHeight = 0;\
-            @Nullable Activity aliceActivity = ContextUtils.activityFromContext(mContext);\
-            @Nullable View aliceInsetRoot =\
-                    toolbarView != null\
-                            ? toolbarView.getRootView()\
-                            : aliceActivity == null\
-                                    ? null\
-                                    : aliceActivity.getWindow().getDecorView();\
-            WindowInsetsCompat insets =\
-                    aliceInsetRoot == null ? null : ViewCompat.getRootWindowInsets(aliceInsetRoot);\
-            if (insets != null) {\
-                navigationHeight =\
-                        Math.round(\
-                                insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom\
-                                        * scale);\
-            }\
+            int navigationHeight =\
+                    Math.round(toolbarComposition.mNavigationBarsBottomInsetPx * scale);\
             navigationHeight = Math.min(navigationHeight, thumbnail.getHeight());\
 \
             int toolbarHeight =\
                     Math.max(1, Math.round(toolbarBitmap.getHeight() * scale));\
-            boolean toolbarOnBottom = false;\
-            if (mBrowserControlsStateProvider != null) {\
-                toolbarOnBottom =\
-                        mBrowserControlsStateProvider.getControlsPosition()\
-                                == BrowserControlsStateProvider.ControlsPosition.BOTTOM;\
-            }\
+            boolean toolbarOnBottom = toolbarComposition.mToolbarOnBottom;\
             if (!toolbarOnBottom) navigationHeight = 0;\
             int alicePageBottom = thumbnail.getHeight();\
             int contentTop = toolbarOnBottom ? 0 : toolbarHeight;\
@@ -412,14 +602,7 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
 \
             int navigationColor = 0;\
             if (toolbarOnBottom \&\& navigationHeight > 0) {\
-                if (toolbarView != null\
-                        \&\& toolbarView.getBackground()\
-                                instanceof android.graphics.drawable.ColorDrawable) {\
-                    navigationColor =\
-                            ((android.graphics.drawable.ColorDrawable)\
-                                            toolbarView.getBackground())\
-                                    .getColor();\
-                }\
+                navigationColor = toolbarComposition.mToolbarBackgroundColor;\
                 if (android.graphics.Color.alpha(navigationColor) == 0) {\
                     navigationColor =\
                             toolbarBitmap.getPixel(\
@@ -429,7 +612,7 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
 \
             Bitmap result =\
                     Bitmap.createBitmap(\
-                            thumbnail.getWidth(), resultHeight, Bitmap.Config.ARGB_8888);\
+                            thumbnail.getWidth(), resultHeight, Bitmap.Config.RGB_565);\
             result.eraseColor(\
                     toolbarOnBottom \&\& navigationHeight > 0\
                             ? navigationColor\
@@ -475,6 +658,11 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
             copyAliceCompositedThumbnailAsync(compositedThumbnail, callback);\
             return;\
         }\
+        @Nullable Bitmap prefetchedThumbnail = mAlicePrefetchedThumbnails.get(tabId);\
+        if (prefetchedThumbnail != null \&\& !prefetchedThumbnail.isRecycled()) {\
+            copyAliceCompositedThumbnailAsync(prefetchedThumbnail, callback);\
+            return;\
+        }\
         if (shouldCaptureAliceToolbar()) {\
             getTabThumbnailWithCallback(\
                     tabId,\
@@ -512,10 +700,28 @@ sed -i '/^        getTabThumbnailFromDisk(tabId, thumbnailSize, callback);$/c\
         }\
         @Nullable Bitmap compositedThumbnail = mAliceCompositedThumbnails.get(tabId);\
         if (compositedThumbnail != null \&\& !compositedThumbnail.isRecycled()) {\
-            copyAliceCompositedThumbnailAsync(compositedThumbnail, callback);\
+            if (thumbnailSize.getWidth() > 0 \&\& thumbnailSize.getHeight() > 0) {\
+                callback.onResult(compositedThumbnail);\
+            } else {\
+                copyAliceCompositedThumbnailAsync(compositedThumbnail, callback);\
+            }\
             return;\
         }\
-        getAliceThumbnailFromDisk(tabId, thumbnailSize, callback);\
+        @Nullable Bitmap prefetchedThumbnail = mAlicePrefetchedThumbnails.get(tabId);\
+        if (prefetchedThumbnail != null \&\& !prefetchedThumbnail.isRecycled()) {\
+            if (thumbnailSize.getWidth() > 0 \&\& thumbnailSize.getHeight() > 0) {\
+                callback.onResult(prefetchedThumbnail);\
+            } else {\
+                copyAliceCompositedThumbnailAsync(prefetchedThumbnail, callback);\
+            }\
+            return;\
+        }\
+        getAliceThumbnailFromDisk(\
+                tabId,\
+                thumbnailSize,\
+                callback,\
+                /* returnSharedBitmap= */ thumbnailSize.getWidth() > 0\
+                        \&\& thumbnailSize.getHeight() > 0);\
         // Alice patch end 0040' "$path1"
 
 # 预览 JPEG 没有透明度，使用 RGB_565 将解码 Bitmap 内存减半。
@@ -571,10 +777,8 @@ sed -i '/^    public void destroy() {$/,/^    }$/c\
         mAlicePendingThumbnailRequests.clear();\
         mAlicePendingDiskThumbnailRequests.clear();\
         mAliceCompositedThumbnails.evictAll();\
-        if (mAliceLastToolbarBitmap != null) {\
-            mAliceLastToolbarBitmap.recycle();\
-            mAliceLastToolbarBitmap = null;\
-        }\
+        mAlicePrefetchedThumbnails.evictAll();\
+        mAliceToolbarCompositedBitmaps.clear();\
 \
         JniUniquePtr<NativeTabContentManager> nativePtr = mNativeTabContentManager;\
         if (nativePtr != null) {\
@@ -584,34 +788,31 @@ sed -i '/^    public void destroy() {$/,/^    }$/c\
     }\
     // Alice patch end 0040' "$path1"
 
-# 网页内容回读完成后合成工具栏并刷新缩略图缓存。
+# 网页内容回读完成后在后台合成工具栏，并在 UI 线程刷新缩略图缓存。
 sed -i '/^            Callback<@Nullable Bitmap> wrappedCallback =$/,/^                            nativePtr, tab, thumbnailScale, returnBitmap, wrappedCallback);$/c\
             // Alice patch start 0040\
-            if (!shouldCaptureAliceToolbar() \&\& mAliceLastToolbarBitmap != null) {\
-                mAliceLastToolbarBitmap.recycle();\
-                mAliceLastToolbarBitmap = null;\
-            }\
+            final boolean aliceRequiresToolbar = shouldCaptureAliceToolbar();\
             final boolean aliceCaptureToolbarForTab =\
-                    shouldCaptureAliceToolbar()\
-                            \&\& !tab.isLoading()\
-                            \&\& (!tab.isHidden()\
-                                    ? tab.isUserInteractable()\
-                                    : isAliceHorizontalTabSwitcher());\
+                    aliceRequiresToolbar \&\& !tab.isHidden();\
+            if (aliceRequiresToolbar \&\& !aliceCaptureToolbarForTab) {\
+                Callback.runNullSafe(callback, null);\
+                return;\
+            }\
             @Nullable View toolbarView =\
                     aliceCaptureToolbarForTab ? getAliceToolbarView(tab) : null;\
             @Nullable Bitmap toolbarBitmap =\
                     aliceCaptureToolbarForTab ? captureAliceToolbarBitmap(toolbarView) : null;\
-            if (toolbarBitmap != null) rememberAliceToolbarBitmap(toolbarBitmap);\
-            final boolean deferCache =\
-                    toolbarView != null\
-                            || (aliceCaptureToolbarForTab \&\& mAliceLastToolbarBitmap != null);\
+            @Nullable AliceToolbarComposition toolbarComposition =\
+                    aliceCaptureToolbarForTab\
+                            ? createAliceToolbarComposition(toolbarView)\
+                            : null;\
+            final boolean deferCache = toolbarView != null;\
             if (deferCache) {\
                 mAliceCompositingTabIds.add(tab.getId());\
             }\
             // Alice patch end 0040\
             Callback<@Nullable Bitmap> wrappedCallback =\
                     (@Nullable Bitmap bitmap) -> {\
-                        @Nullable Bitmap finalBitmap = bitmap;\
                         // Alice patch start 0040\
                         boolean aliceCaptureToolbar =\
                                 aliceCaptureToolbarForTab \&\& shouldCaptureAliceToolbar();\
@@ -624,49 +825,17 @@ sed -i '/^            Callback<@Nullable Bitmap> wrappedCallback =$/,/^         
                                 \&\& aliceCaptureToolbar\
                                 \&\& toolbarView != null) {\
                             aliceToolbarForComposition = captureAliceToolbarBitmap(toolbarView);\
-                            if (aliceToolbarForComposition != null) {\
-                                rememberAliceToolbarBitmap(aliceToolbarForComposition);\
-                            }\
                         }\
-                        if (aliceToolbarForComposition == null\
-                                \&\& aliceCaptureToolbar\
-                                \&\& mAliceLastToolbarBitmap != null\
-                                \&\& !mAliceLastToolbarBitmap.isRecycled()) {\
-                            aliceToolbarForComposition =\
-                                    copyAliceCompositedThumbnail(mAliceLastToolbarBitmap);\
-                        }\
-                        if (bitmap != null \&\& aliceToolbarForComposition != null) {\
-                            @Nullable Bitmap composited =\
-                                    addAliceToolbarToThumbnail(\
-                                            bitmap, toolbarView, aliceToolbarForComposition);\
-                            if (composited != null) {\
-                                bitmap.recycle();\
-                                finalBitmap = composited;\
-                            }\
-                        }\
-                        if (finalBitmap != null \&\& deferCache) {\
-                            TabContentManagerJni.get()\
-                                    .cacheTabWithBitmap(\
-                                            assertNonNull(mNativeTabContentManager),\
-                                            tab,\
-                                            finalBitmap,\
-                                            thumbnailScale);\
-                        }\
-                        if (deferCache) finishAliceCompositedThumbnail(tab, finalBitmap);\
-                        if (aliceToolbarForComposition != null) {\
-                            aliceToolbarForComposition.recycle();\
-                        }\
-                        // Alice patch end 0040\
-                        if (finalBitmap != null) {\
-                            long durationMs = SystemClock.elapsedRealtime() - startTime;\
-                            RecordHistogram.recordTimesHistogram(\
-                                    String.format(\
-                                            UMA_THUMBNAIL_CAPTURE_DURATION_FORMAT, "WebContent"),\
-                                    durationMs);\
-                        }\
-                        Callback.runNullSafe(callback, returnBitmap ? finalBitmap : null);\
-                        // Alice patch start 0040\
-                        if (!returnBitmap \&\& finalBitmap != null) finalBitmap.recycle();\
+                        completeAliceThumbnailAsync(\
+                                tab,\
+                                bitmap,\
+                                aliceCaptureToolbar ? toolbarComposition : null,\
+                                aliceToolbarForComposition,\
+                                deferCache,\
+                                thumbnailScale,\
+                                startTime,\
+                                returnBitmap,\
+                                callback);\
                         // Alice patch end 0040\
                     };\
             TabContentManagerJni.get()\
@@ -686,12 +855,25 @@ sed -i '/^        if (!forceRemoval \&\& !mTabWindowManager\.canTabThumbnailBeDe
         // Alice patch start 0040\
         mAliceCompositingTabIds.remove(tabId);\
         mAliceCompositedThumbnails.remove(tabId);\
+        mAlicePrefetchedThumbnails.remove(tabId);\
         List<AlicePendingThumbnailRequest> pendingRequests =\
                 mAlicePendingThumbnailRequests.remove(tabId);\
         if (pendingRequests != null) {\
             for (AlicePendingThumbnailRequest request : pendingRequests) {\
                 Callback.runNullSafe(request.mCallback, null);\
             }\
+        }\
+        List<Callback<@Nullable Bitmap>> pendingDiskReads = new ArrayList<>();\
+        mAlicePendingDiskThumbnailRequests\
+                .entrySet()\
+                .removeIf(\
+                        entry -> {\
+                            if (entry.getKey().mTabId != tabId) return false;\
+                            pendingDiskReads.addAll(entry.getValue());\
+                            return true;\
+                        });\
+        for (Callback<@Nullable Bitmap> pendingDiskRead : pendingDiskReads) {\
+            pendingDiskRead.onResult(null);\
         }\
         // Alice patch end 0040' "$path1"
 

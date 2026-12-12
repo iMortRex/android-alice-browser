@@ -40,12 +40,13 @@ sed -i '/^    private boolean mAllowToolbarColorOnTablets;$/a\
     private boolean mAliceHubStatusBarTransitionActive;\
     private boolean mAliceHubAwaitingOverviewClear;\
     private boolean mAliceHubShowing;\
+    private static final long ALICE_HUB_THEME_RETARGET_DURATION_MS = 160L;\
     private @ColorInt int mAliceLastBrowsingStatusBarColor = Color.TRANSPARENT;\
     private final AliceStatusBarColorTransitionController.Observer mAliceHubColorObserver =\
             ignored -> updateStatusBarColor();\
     private final AliceStatusBarColorTransitionController mAliceHubColorController;\
     private final AliceStatusBarColorTransitionController.Observer mAliceThemeColorObserver =\
-            this::onAliceThemeColorChanged;\
+            mAliceSearchStatusBarObserver;\
     private final AliceStatusBarColorTransitionController mAliceThemeColorController;\
     // Alice patch end 0074' "$path1"
 
@@ -101,11 +102,6 @@ sed -i '/^    public void setTabStripHiddenOnTablet(boolean tabStripHiddenOnTabl
         updateStatusBarColor();\
     }\
 \
-    private void onAliceThemeColorChanged(@ColorInt int color) {\
-        if (color != mAliceThemeColorController.getCurrentColor()) return;\
-        updateStatusBarColor();\
-    }\
-\
     private void startAliceHubStatusBarTransition(boolean showingHub) {\
         @ColorInt int targetColor =\
                 showingHub\
@@ -117,14 +113,25 @@ sed -i '/^    public void setTabStripHiddenOnTablet(boolean tabStripHiddenOnTabl
                                 HubAnimationConstants.HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS * 0.55f)\
                         : Math.round(\
                                 HubAnimationConstants.HUB_LAYOUT_SHRINK_EXPAND_DURATION_MS * 2.4f);\
+        if (!showingHub \&\& mAliceHubStatusBarTransitionActive) {\
+            durationMs =\
+                    Math.min(\
+                            durationMs,\
+                            ALICE_HUB_THEME_RETARGET_DURATION_MS);\
+        }\
         if (mAliceHubStatusBarTransitionActive\
                 \&\& mAliceHubShowing == showingHub\
-                \&\& mAliceHubColorController.isOverriding()) {\
+                \&\& mAliceHubColorController.isOverriding()\
+                \&\& showingHub) {\
             return;\
         }\
         mAliceHubAwaitingOverviewClear = false;\
         @ColorInt int startColor =\
-                showingHub\
+                !showingHub\
+                                \&\& mAliceHubStatusBarTransitionActive\
+                                \&\& mAliceHubColorController.hasColor()\
+                        ? mAliceHubColorController.getCurrentColor()\
+                        : showingHub\
                         ? getAlicePageThemeColorForStatusBar()\
                         : getAliceHubBackgroundColorForStatusBar();\
         if (showingHub\
@@ -180,6 +187,15 @@ sed -i '/^    public void setTabStripHiddenOnTablet(boolean tabStripHiddenOnTabl
     // Alice patch end 0074
 ' "$path1"
 
+# 新标签页稍后才上报主题色时，把正在返回浏览页的状态栏过渡重定向到最新颜色。
+sed -i '/^                    public void onDidChangeThemeColor(Tab tab, @ColorInt int color) {$/a\
+                    // Alice patch start 0074\
+                    if (mAliceHubStatusBarTransitionActive \&\& !mAliceHubShowing) {\
+                        startAliceHubStatusBarTransition(false);\
+                    }\
+                    // Alice patch end 0074
+' "$path1"
+
 # 非 Hub 状态下缓存浏览页状态栏颜色，作为进入 Hub 的渐变起点。
 sed -i '/^        @ColorInt int statusBarColor = calculateFinalStatusBarColor();$/a\
         // Alice patch start 0074\
@@ -190,6 +206,10 @@ sed -i '/^        @ColorInt int statusBarColor = calculateFinalStatusBarColor();
 
 # 在 overview/scrim 最终合成后应用渐变，避免 Hub 背景色覆盖逐帧混合结果。
 sed -i 's|^        return statusBarColor;$|        // Alice patch start 0074\
+        if (mAliceThemeColorController.isTransientOverride()\
+                \&\& !mIsOmniboxFocused) {\
+            return mAliceThemeColorController.getCurrentColor();\
+        }\
         if (mAliceHubStatusBarTransitionActive\
                 \&\& !mIsOmniboxFocused\
                 \&\& mAliceHubColorController.hasColor()) {\

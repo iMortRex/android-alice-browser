@@ -105,3 +105,9 @@ sed -i '/^    protected float getRightFadingEdgeStrength() {$/,/^    }$/c\
         invalidate();\
     }\
     // Alice patch end 0086' "$path2"
+
+# 未聚焦时禁止地址栏文本被横向拖动，横滑手势仍由工具栏父容器接管。
+sed -i '/^        return super\.onTouchEvent(event);$/i\
+        // Alice patch start 0086\
+        if (!isFocused() \&\& action == MotionEvent.ACTION_MOVE) return true;\
+        // Alice patch end 0086' "$path2"

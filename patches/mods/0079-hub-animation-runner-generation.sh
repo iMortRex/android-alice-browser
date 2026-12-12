@@ -128,11 +128,20 @@ sed -i '/^    private @Nullable Bitmap copyAliceCompositedThumbnail(Bitmap bitma
     private static class AliceCaptureWaiter {\
         final boolean returnBitmap;\
         final @Nullable Callback<@Nullable Bitmap> callback;\
+        final boolean allowCachedFallback;\
 \
         AliceCaptureWaiter(\
                 boolean returnBitmap, @Nullable Callback<@Nullable Bitmap> callback) {\
+            this(returnBitmap, callback, /* allowCachedFallback= */ true);\
+        }\
+\
+        AliceCaptureWaiter(\
+                boolean returnBitmap,\
+                @Nullable Callback<@Nullable Bitmap> callback,\
+                boolean allowCachedFallback) {\
             this.returnBitmap = returnBitmap;\
             this.callback = callback;\
+            this.allowCachedFallback = allowCachedFallback;\
         }\
     }\
     // Alice patch end 0079\
@@ -167,6 +176,36 @@ sed -i '/^    public void cacheTabThumbnailWithCallback($/,/^    }$/c\
         captureTabThumbnailForAliceWaiters(tab, returnBitmap);\
     }\
 \
+    /** 强制捕获一张新缩略图，失败时不回退到旧缓存。 */\
+    public void captureFreshTabThumbnailWithCallback(\
+            final Tab tab, @Nullable Callback<@Nullable Bitmap> callback) {\
+        JniUniquePtr<NativeTabContentManager> nativePtr = mNativeTabContentManager;\
+        if (nativePtr == null || !mSnapshotsEnabled) {\
+            Callback.runNullSafe(callback, null);\
+            return;\
+        }\
+\
+        int tabId = tab.getId();\
+        List<AliceCaptureWaiter> aliceWaiters = mAliceCaptureWaiters.get(tabId);\
+        if (aliceWaiters != null) {\
+            aliceWaiters.add(\
+                    new AliceCaptureWaiter(\
+                            /* returnBitmap= */ true,\
+                            callback,\
+                            /* allowCachedFallback= */ false));\
+            return;\
+        }\
+\
+        aliceWaiters = new ArrayList<>();\
+        aliceWaiters.add(\
+                new AliceCaptureWaiter(\
+                        /* returnBitmap= */ true,\
+                        callback,\
+                        /* allowCachedFallback= */ false));\
+        mAliceCaptureWaiters.put(tabId, aliceWaiters);\
+        captureTabThumbnailForAliceWaiters(tab, /* returnBitmap= */ true);\
+    }\
+\
     private void captureTabThumbnailForAliceWaiters(Tab tab, boolean returnBitmap) {\
         int tabId = tab.getId();\
         captureThumbnail(\
@@ -191,11 +230,23 @@ sed -i '/^    public void cacheTabThumbnailWithCallback($/,/^    }$/c\
                                     tab, /* returnBitmap= */ true);\
                             return;\
                         }\
-                        getEtc1TabThumbnailWithCallback(\
-                                tabId,\
-                                (cachedBitmap) ->\
-                                        deliverAliceCaptureWaiters(\
-                                                aliceWaiters, cachedBitmap));\
+                        List<AliceCaptureWaiter> fallbackWaiters = new ArrayList<>();\
+                        for (AliceCaptureWaiter aliceWaiter : aliceWaiters) {\
+                            if (aliceWaiter.returnBitmap\
+                                    \&\& aliceWaiter.callback != null\
+                                    \&\& aliceWaiter.allowCachedFallback) {\
+                                fallbackWaiters.add(aliceWaiter);\
+                            } else {\
+                                Callback.runNullSafe(aliceWaiter.callback, null);\
+                            }\
+                        }\
+                        if (!fallbackWaiters.isEmpty()) {\
+                            getEtc1TabThumbnailWithCallback(\
+                                    tabId,\
+                                    (cachedBitmap) ->\
+                                            deliverAliceCaptureWaiters(\
+                                                    fallbackWaiters, cachedBitmap));\
+                        }\
                         return;\
                     }\
 \

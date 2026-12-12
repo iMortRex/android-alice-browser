@@ -43,7 +43,7 @@ sed -i '/^        NativePage nativePage = (currentTab != null) ? currentTab.getN
         // Alice patch end 0022' "$path1"
 
 # 普通 NTP 已关闭合成器工具栏，无需再同步布局并捕获一条不会显示的工具栏。
-sed -i '/^        if (nativePage != null [&][&] nativePage\.supportsEdgeToEdgeOnTop\(\)\) {$/,/^        }$/c\
+sed -i '/^        if (nativePage != null [&][&] nativePage\.supportsEdgeToEdgeOnTop()/,/^        }$/c\
         // Alice patch start 0022\
         if (nativePage != null\
                 \&\& nativePage.supportsEdgeToEdgeOnTop()\

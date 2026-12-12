@@ -571,25 +571,28 @@ sed -i '/^    public static void setShouldShowUrlForTesting(boolean shouldShow) 
         if (!isAliceSearchDisplayEnabled() || GURL.isEmptyOrInvalid(url)) return null;\
 \
         String query = null;\
-        if (isAliceAdaptDefaultSearchEngine()\
-                \&\& templateUrlService != null\
-                \&\& templateUrlService.isLoaded()\
-                \&\& templateUrlService.isSearchResultsPageFromDefaultSearchProvider(url)) {\
-            query = templateUrlService.getSearchQueryForUrl(url);\
-        }\
-\
         String spec = url.getSpec();\
         Uri uri = Uri.parse(spec);\
-        if (TextUtils.isEmpty(query)) {\
-            for (String template : getAliceVisibleDefaultSearchDisplayTemplates()) {\
-                query = extractAliceSearchQuery(uri, template);\
-                if (!TextUtils.isEmpty(query)) break;\
-            }\
+        for (String template : getAliceVisibleDefaultSearchDisplayTemplates()) {\
+            query = extractAliceSearchQuery(uri, template);\
+            if (!TextUtils.isEmpty(query)) break;\
         }\
         if (TextUtils.isEmpty(query)) {\
             for (String template : getAliceCustomSearchDisplayTemplates()) {\
                 query = extractAliceSearchQuery(uri, template);\
                 if (!TextUtils.isEmpty(query)) break;\
+            }\
+        }\
+        TemplateUrlService service = templateUrlService;\
+        if (service != null) {\
+            boolean isDefaultSearchPage =\
+                    service.isLoaded()\
+                            \&\& service.isSearchResultsPageFromDefaultSearchProvider(url);\
+            if (isDefaultSearchPage\
+                    \&\& (!TextUtils.isEmpty(query)\
+                            || isAliceAdaptDefaultSearchEngine())) {\
+                String defaultSearchQuery = service.getSearchQueryForUrl(url);\
+                if (!TextUtils.isEmpty(defaultSearchQuery)) query = defaultSearchQuery;\
             }\
         }\
         if (query == null) return null;\
@@ -609,7 +612,7 @@ sed -i '/^    public static void setShouldShowUrlForTesting(boolean shouldShow) 
         ArrayList<String> queryNames = new ArrayList<>(templateUri.getQueryParameterNames());\
         for (String queryName : queryNames) {\
             List<String> templateValues = templateUri.getQueryParameters(queryName);\
-            List<String> actualValues = actualUri.getQueryParameters(queryName);\
+            List<String> actualValues = getAliceDecodedQueryValues(actualUri, queryName);\
             for (String templateValue : templateValues) {\
                 for (String actualValue : actualValues) {\
                     String query =\
@@ -631,6 +634,28 @@ sed -i '/^    public static void setShouldShowUrlForTesting(boolean shouldShow) 
                     templatePath.indexOf(ALICE_SEARCH_TERMS_MARKER));\
         }\
         return null;\
+    }\
+\
+    private static List<String> getAliceDecodedQueryValues(Uri actualUri, String queryName) {\
+        List<String> values = new ArrayList<>();\
+        String encodedQuery = actualUri.getEncodedQuery();\
+        if (TextUtils.isEmpty(encodedQuery)) return values;\
+        for (String pair : encodedQuery.split("&")) {\
+            int separatorIndex = pair.indexOf('=');\
+            String encodedName =\
+                    separatorIndex < 0 ? pair : pair.substring(0, separatorIndex);\
+            String encodedValue =\
+                    separatorIndex < 0 ? "" : pair.substring(separatorIndex + 1);\
+            if (queryName.equals(decodeAliceQueryText(encodedName))) {\
+                values.add(decodeAliceQueryText(encodedValue));\
+            }\
+        }\
+        return values;\
+    }\
+\
+    /** Decodes form-style query text, preserving an encoded literal plus (%2B). */\
+    private static String decodeAliceQueryText(String encodedValue) {\
+        return Uri.decode(encodedValue.replace("+", "%20"));\
     }\
 \
     private static @Nullable String extractAliceTemplateValue(\

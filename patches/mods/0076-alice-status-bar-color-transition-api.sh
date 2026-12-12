@@ -13,8 +13,8 @@ fi
 source "$(dirname -- "${BASH_SOURCE[0]}")/../../alice-patch-transaction.sh"
 
 sed -i '$d' "$path1"
-sed -e 's/^public final class/    public static final class/' \
-    -e 's/^/    /' <<'ALICE_EOF' >> "$path1"
+sed -e 's/^public final class/public static final class/' \
+    -e '/^$/!s/^/    /' <<'ALICE_EOF' >> "$path1"
 // Alice patch start 0076
 @NullMarked
 public final class AliceStatusBarColorTransitionController {
@@ -33,6 +33,7 @@ public final class AliceStatusBarColorTransitionController {
     private int mGeneration;
     private boolean mHasColor;
     private boolean mOverrideActive;
+    private boolean mTransientOverride;
     private int mCurrentToken;
     private int mNextToken;
 
@@ -90,6 +91,7 @@ public final class AliceStatusBarColorTransitionController {
         int token = ++mNextToken;
         mCurrentToken = token;
         mOverrideActive = true;
+        mTransientOverride = durationMs <= 0;
         if (startColor != null) {
             cancelAnimator();
             mCurrentColor = startColor;
@@ -139,6 +141,7 @@ public final class AliceStatusBarColorTransitionController {
         if (token != mCurrentToken) return;
         cancelAnimator();
         mOverrideActive = false;
+        mTransientOverride = false;
         notifyObservers();
     }
 
@@ -152,6 +155,11 @@ public final class AliceStatusBarColorTransitionController {
 
     public boolean isOverriding() {
         return mOverrideActive;
+    }
+
+    /** Whether the current override is a transient, frame-driven color update. */
+    public boolean isTransientOverride() {
+        return mTransientOverride;
     }
 
     private void cancelAnimator() {
@@ -173,6 +181,7 @@ public final class AliceStatusBarColorTransitionController {
         mObservers.clear();
         mHasColor = false;
         mOverrideActive = false;
+        mTransientOverride = false;
         mCurrentToken = 0;
         mCurrentColor = Color.TRANSPARENT;
         mTargetColor = Color.TRANSPARENT;

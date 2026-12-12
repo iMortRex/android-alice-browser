@@ -71,8 +71,11 @@ sed -i '/^    private void prepareLayoutTabForSwipe(LayoutTab layoutTab, boolean
             stopAliceSwipeFramePump();\
             return;\
         }\
-        requestUpdate();\
-        requestRender();\
+        if (mAliceSwipeFramePumpSettleFrames > 0\
+                || mAliceSwipeBounceAnimation != null\
+                || Math.abs(mOffset - mOffsetTarget) >= 0.1f) {\
+            requestUpdate();\
+        }\
         if (mAliceSwipeFramePumpSettleFrames > 0\
                 \&\& --mAliceSwipeFramePumpSettleFrames == 0) {\
             mAliceSwipeFramePumpRunning = false;\
@@ -130,7 +133,7 @@ sed -i '/^    public void doneHiding() {$/a\
             mAliceDoneHidingDeferred = true;\
             settleAliceSwipeFramePump();\
             mContentContainer.removeCallbacks(mAliceDeferredDoneHiding);\
-            mContentContainer.postDelayed(\
+            mContentContainer.postOnAnimationDelayed(\
                     mAliceDeferredDoneHiding, ALICE_SWIPE_DONE_HIDING_DELAY_MS);\
             return;\
         }\

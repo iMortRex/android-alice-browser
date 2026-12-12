@@ -12,11 +12,11 @@ fi
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/../../alice-patch-transaction.sh"
 
-# 横滑前缓存当前网页标签缩略图。加载中的页面稍后会再次触发缩略图更新，
-# 此处跳过可以避免把未加载完成的内容和错误的工具栏快照写进缓存。
+# 横滑前缓存当前网页标签缩略图。页面加载中也要保存当前可见快照，
+# 否则标签随后被隐藏，目标页横滑时没有任何 Native 缩略图可复用。
 sed -i '/^        if (tab != null [&][&] tab\.isNativePage()) {$/,/^        }$/c\
         // Alice patch start 0067\
-        if (tab != null \&\& !tab.isLoading()) {\
+        if (tab != null) {\
             assumeNonNull(mTabContentManager);\
             mTabContentManager.cacheTabThumbnail(tab);\
         }\
