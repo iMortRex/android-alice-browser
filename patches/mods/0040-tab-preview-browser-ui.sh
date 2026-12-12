@@ -268,10 +268,18 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
 \
     private void copyAliceCompositedThumbnailAsync(\
             Bitmap bitmap, Callback<@Nullable Bitmap> callback) {\
+        final boolean toolbarComposited = isAliceToolbarComposited(bitmap);\
         mAliceThumbnailCopyTaskRunner.execute(\
                 () -> {\
                     @Nullable Bitmap copy = copyAliceCompositedThumbnail(bitmap);\
-                    PostTask.postTask(TaskTraits.UI_USER_VISIBLE, () -> callback.onResult(copy));\
+                    PostTask.postTask(\
+                            TaskTraits.UI_USER_VISIBLE,\
+                            () -> {\
+                                if (copy != null \&\& toolbarComposited) {\
+                                    markAliceToolbarComposited(copy);\
+                                }\
+                                callback.onResult(copy);\
+                            });\
                 });\
     }\
 \

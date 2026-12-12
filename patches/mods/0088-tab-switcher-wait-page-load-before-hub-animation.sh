@@ -1,7 +1,7 @@
 #!/bin/bash
 # 横向牌堆点击非当前标签时，让标签切换的布局和绘制先完成，再启动 Hub 收起动画。
 # 收起动画优先复用进入 Hub 时已经捕获的当前页快照。
-# 进入 Hub 时强制共享一次新捕获，入场动画与当前卡片使用同一张预览图。
+# 进入 Hub 时等待当前标签完成捕获和工具栏合成，再启动入场动画。
 # 当前标签和默认标签网格样式保持原有时序。
 # 依赖 0036-tab-switcher-horizontal.sh、0040-tab-preview-browser-ui.sh。
 
@@ -38,7 +38,7 @@ sed -i '/^    private @Nullable Tab mVisibleTab;$/a\
     // Alice patch end 0088\
 ' "$path4"
 
-# Hub 只复用真正合成过工具栏的缓存；普通缓存仅重新合成工具栏，不重新抓网页。
+# 与默认网格共用捕获时序；未合成工具栏的预览图在回调前补合成。
 sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@Nullable Bitmap> callback) {$/i\
     // Alice patch start 0088\
     private static final int ALICE_HUB_THUMBNAIL_MAX_RETRIES = 4;\
@@ -58,13 +58,13 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
 \
         captureFreshTabThumbnailWithCallback(\
                 tab,\
-                (freshBitmap) -> {\
-                    if (freshBitmap == null) {\
+                (capturedBitmap) -> {\
+                    if (capturedBitmap == null) {\
                         retryAliceHubThumbnail(tab, callback, retryCount);\
-                    } else if (tab.isNativePage()) {\
-                        composeAliceToolbarForHub(tab, freshBitmap, callback);\
+                    } else if (!isAliceToolbarComposited(capturedBitmap)) {\
+                        composeAliceToolbarForHub(tab, capturedBitmap, callback);\
                     } else {\
-                        callback.onResult(freshBitmap);\
+                        callback.onResult(capturedBitmap);\
                     }\
                 });\
     }\

@@ -25,11 +25,11 @@
 #   - 横向样式捕获缩略图时使用更高倍率；默认样式继续沿用 0038 的清晰度设置。
 #   - 横向样式隐藏标签管理页后保留协调器骨架和缩略图缓存，暂时移除卡片 fetcher；
 #     再进入时先恢复当前卡，动画结束后再分帧恢复其余卡片，避免首帧集中上传位图。
-#   - 每次进入标签管理页都主动重新捕获当前标签；捕获完成后替换当前卡预览图。
+#   - 入场动画创建前复用 Hub 已启动的新鲜截图，截图返回后立即刷新当前标签卡片。
 #   - 横向 Hub 隐藏后保留视图骨架，但停止逐标签观察和远端卡片 fetcher 更新。
 #   - 横向 LayoutManager 在尺寸变化时才重算卡片尺寸/Insets，滚动优先平移现有子 View。
 #   - 新建标签页时保留列表观察者并延后卡片插入，重入时只增量补卡，避免全量重建。
-#   - 冷启动首次建卡只装配当前卡缩略图，入场动画结束后逐帧补装其余卡片。
+#   - 冷启动首次建卡优先装配当前标签附近卡片，入场后按距离逐帧补装远端卡片。
 #   - 冷启动空闲时分帧预建 Hub 根层级、横向牌堆模型和首屏卡片视图，
 #     首次打开 Hub 不再同步 inflate 整条视图链。
 
@@ -132,6 +132,9 @@ public final class AliceTabStackHelper {
 
     /** 离开标签管理页后，围绕当前标签保留缩略图的卡片数量半径。 */
     public static final int RETAINED_TAB_RADIUS = 3;
+
+    /** 冷启动首帧只装配当前标签附近这些卡片，其余卡片入场后逐帧恢复。 */
+    public static final int INITIAL_THUMBNAIL_TAB_RADIUS = RETAINED_TAB_RADIUS;
 
     /** 进入标签管理页后，按与当前标签的距离异步预取缩略图的最大数量。 */
     public static final int PREFETCH_TAB_COUNT = 16;
@@ -3295,6 +3298,9 @@ sed -i '/^    private @Nullable OnLayoutChangeListener mListLayoutListener;$/a\
 \
     /** 已经应用到界面上的样式；初始值按默认样式处理，避免改动上游首屏。 */\
     private int mAliceAppliedStyle = AliceTabStackHelper.STYLE_DEFAULT;\
+\
+    /** 同一帧只调度一次可见卡片缩略图补装。 */\
+    private boolean mAliceVisibleThumbnailRestoreScheduled;\
     // Alice patch end 0036\
 ' "$path1"
 
@@ -3334,7 +3340,9 @@ sed -i '/^    private void updateGridCardLayout(int viewWidth) {$/i\
         if (horizontal) {\
             mMediator.setAliceStackStyle(true);\
             AliceTabStackHelper.setUp(\
-                    mRecyclerView, mBrowserControlsStateProvider, this::checkAwaitingLayout);\
+                    mRecyclerView,\
+                    mBrowserControlsStateProvider,\
+                    this::onAliceStackLayoutCompleted);\
             AliceTabStackHelper.postDeferred(\
                     () -> updateAliceStackCardLayout(mRecyclerView.getWidth()));\
         } else {\
@@ -3347,6 +3355,26 @@ sed -i '/^    private void updateGridCardLayout(int viewWidth) {$/i\
             mRecyclerView.requestLayout();\
         }\
         mAliceAppliedStyle = selectedStyle;\
+    }\
+\
+    /** 布局完成后只补装当前实际附着的卡片，不为整份标签模型批量更新。 */\
+    private void onAliceStackLayoutCompleted() {\
+        checkAwaitingLayout();\
+        if (mAliceVisibleThumbnailRestoreScheduled) return;\
+        mAliceVisibleThumbnailRestoreScheduled = true;\
+        AliceTabStackHelper.postOnNextFrame(\
+                () -> {\
+                    mAliceVisibleThumbnailRestoreScheduled = false;\
+                    if (!AliceTabStackHelper.isStackLayout(mRecyclerView)) return;\
+                    for (int i = 0; i < mRecyclerView.getChildCount(); i++) {\
+                        @Nullable View child = mRecyclerView.getChildAt(i);\
+                        if (child == null) continue;\
+                        int position = mRecyclerView.getChildAdapterPosition(child);\
+                        if (position != RecyclerView.NO_POSITION) {\
+                            mMediator.restoreAliceThumbnailAtPosition(position);\
+                        }\
+                    }\
+                });\
     }\
 \
     /**\
@@ -3980,12 +4008,13 @@ sed -i '/^        mModelList.clear();$/i\
 sed -i '/^        mModelList.clear();$/,/^        mSuppressUpdateLayout = false;$/ s|^        mSuppressUpdateLayout = false;$|        // Alice patch start 0036\
         if (mAliceDeferInitialThumbnailFetchers) {\
             mAliceDeferInitialThumbnailFetchers = false;\
-            mAliceRestoreThumbnailFetchersAfterAnimation = true;\
             int currentIndex = getIndexFromTabId(mAliceVisualSelectedTabId);\
-            if (currentIndex != TabModel.INVALID_TAB_INDEX) {\
-                updateThumbnailFetcher(\
-                        mModelList.get(currentIndex).model,\
-                        mAliceVisualSelectedTabId);\
+            for (int distance = 0;\
+                    distance <= AliceTabStackHelper.INITIAL_THUMBNAIL_TAB_RADIUS\
+                            \&\& currentIndex != TabModel.INVALID_TAB_INDEX;\
+                    distance++) {\
+                restoreAliceInitialThumbnailAt(currentIndex - distance);\
+                if (distance > 0) restoreAliceInitialThumbnailAt(currentIndex + distance);\
             }\
         }\
         // Alice patch end 0036\
@@ -4033,21 +4062,13 @@ sed -i 's#^        return mIsPreviewing || (mIsVisibleSupplier.get() \&\& tabMod
                 || (mIsVisibleSupplier.get() \&\& tabModel.isActiveModel());\
         // Alice patch end 0036#' "$path4"
 
-sed -i '/^        if (coordinator != null) {$/,/^        }$/ s|^        }$|        }\
-        // Alice patch start 0036\
-        if (mAlicePrepareWarmTabList) {\
-            mHandler.post(this::prepareAliceTabListForWarmStart);\
-        }\
-        // Alice patch end 0036|' "$path4"
-
-sed -i '/^        if (mAlicePrepareWarmTabList) {$/,/^        }$/c\
+sed -i '/^    public void initWithNative() {$/,/^    }$/ s|^        }$|        }\
         // Alice patch start 0036\
         if (shouldRetainAliceTabSwitcherCoordinator()) {\
             mAlicePrepareWarmTabList = true;\
             mHandler.post(this::prepareAliceTabListForWarmStart);\
         }\
-        // Alice patch end 0036\
-' "$path4"
+        // Alice patch end 0036|' "$path4"
 
 sed -i 's|^    private final Runnable mDestroyCoordinatorRunnable = this::destroyTabSwitcherPaneCoordinator;$|    // Alice patch start 0036\n    private final Runnable mDestroyCoordinatorRunnable = this::destroyCoordinatorAfterDelay;\n    // Alice patch end 0036|' "$path4"
 
@@ -4057,7 +4078,7 @@ sed -i '/^        boolean isFullSpaceModeOnAndroidXr = mXrSpaceModeObservableSup
             @Nullable TabSwitcherPaneCoordinator aliceCoordinator =\
                     getTabSwitcherPaneCoordinator();\
             if (aliceCoordinator != null) {\
-                aliceCoordinator.refreshAliceCurrentTabPreviewBeforeAnimation();\
+                aliceCoordinator.refreshAliceCurrentTabPreviewBeforeEntry();\
             }\
         }\
         // Alice patch end 0036
@@ -4249,41 +4270,22 @@ sed -i '/^    void updateTab(int index, Tab tab, boolean isUpdatingId, boolean q
         int currentIndex = getIndexFromTabId(currentTab.getId());\
         if (currentIndex == TabModel.INVALID_TAB_INDEX) return;\
 \
-        mAliceRestoreThumbnailFetchersAfterAnimation = true;\
-        final int generation = ++mAliceRestoreGeneration;\
-        restoreAliceTabCardAt(generation, currentIndex);\
+        restoreAliceInitialThumbnailAt(currentIndex);\
     }\
 \
-    /** 首次入场动画结束后逐帧补装缩略图 fetcher，避免首帧集中绑定。 */\
-    void restoreAliceTabsAfterAnimation() {\
-        if (!mAliceRestoreThumbnailFetchersAfterAnimation) return;\
-        mAliceRestoreThumbnailFetchersAfterAnimation = false;\
-        final int generation = ++mAliceRestoreGeneration;\
-        AliceTabStackHelper.postOnNextFrame(\
-                () -> restoreAliceThumbnailFetchers(generation, 0));\
+    void restoreAliceThumbnailAtPosition(int modelIndex) {\
+        restoreAliceInitialThumbnailAt(modelIndex);\
     }\
 \
-    private void restoreAliceThumbnailFetchers(int generation, int startIndex) {\
-        if (!isAliceTabListTracking() || generation != mAliceRestoreGeneration) return;\
-        for (int i = startIndex; i < mModelList.size(); i++) {\
-            PropertyModel model = mModelList.get(i).model;\
-            if (!TabProperties.isTabOrTabGroup(model)\
-                    || TabProperties.isTabGroupHeader(model)) {\
-                continue;\
-            }\
-            @Nullable TabModel tabModel = mCurrentTabModelSupplier.get();\
-            @Nullable Tab tab =\
-                    tabModel == null ? null : tabModel.getTabById(model.get(TAB_ID));\
-            if (tab != null) {\
-                updateTab(model, i, tab, /* isUpdatingId= */ false, /* quickMode= */ false);\
-            }\
-            if (i + 1 < mModelList.size()) {\
-                final int nextIndex = i + 1;\
-                AliceTabStackHelper.postOnNextFrame(\
-                        () -> restoreAliceThumbnailFetchers(generation, nextIndex));\
-            }\
+    private void restoreAliceInitialThumbnailAt(int modelIndex) {\
+        if (!mModelList.isValidIndex(modelIndex)) return;\
+        PropertyModel model = mModelList.get(modelIndex).model;\
+        if (!TabProperties.isTabOrTabGroup(model) || TabProperties.isTabGroupHeader(model)) {\
             return;\
         }\
+        if (model.get(THUMBNAIL_FETCHER) != null) return;\
+        int tabId = model.get(TAB_ID);\
+        if (tabId != Tab.INVALID_TAB_ID) updateThumbnailFetcher(model, tabId);\
     }\
 \
     /** 每次进入 Hub 都重新捕获当前标签，完成后替换当前卡片 fetcher。 */\
@@ -4310,29 +4312,6 @@ sed -i '/^    void updateTab(int index, Tab tab, boolean isUpdatingId, boolean q
                     if (!mModelList.isValidIndex(latestIndex)) return;\
                     updateThumbnailFetcher(mModelList.get(latestIndex).model, tabId);\
                 });\
-    }\
-\
-    private void restoreAliceTabCardAt(int generation, int modelIndex) {\
-        if (!isAliceTabListTracking()\
-                || generation != mAliceRestoreGeneration\
-                || !mModelList.isValidIndex(modelIndex)) {\
-            return;\
-        }\
-        PropertyModel model = mModelList.get(modelIndex).model;\
-        if (!TabProperties.isTabOrTabGroup(model)) return;\
-        boolean needsThumbnail = model.get(THUMBNAIL_FETCHER) == null;\
-        boolean needsFavicon = model.get(TabProperties.FAVICON_FETCHER) == null;\
-        if (!needsThumbnail \&\& !needsFavicon) return;\
-        int tabId = model.get(TAB_ID);\
-        @Nullable TabModel tabModel = mCurrentTabModelSupplier.get();\
-        @Nullable Tab tab = tabModel == null ? null : tabModel.getTabById(tabId);\
-        if (tab == null) return;\
-        if (needsFavicon) {\
-            updateFaviconForTab(model, tab, null, null);\
-        }\
-        if (needsThumbnail) {\
-            updateThumbnailFetcher(model, tabId);\
-        }\
     }\
 \
     /** 按离当前标签的距离串行预取缩略图，避免异步结果集中回到主线程。 */\
@@ -4466,8 +4445,15 @@ sed -i '/^        mObserverManager.addTabGroupObserver(tabModel);$/a\
 sed -i '/^    void prepareHiding() {$/a\
         // Alice patch start 0036\
         mAlicePrefetchGeneration++;\
-        mAliceRestoreGeneration++;\
         if (shouldRetainAliceTabListTracking()) return;\
+        // Alice patch end 0036\
+' "$path8"
+
+sed -i '/^        prepareHiding();$/a\
+        // Alice patch start 0036\
+        if (shouldRetainAliceTabListTracking() \&\& mAliceDeferNewTabModelUpdate) {\
+            AliceTabStackHelper.postOnNextFrame(this::resumeAliceTabList);\
+        }\
         // Alice patch end 0036\
 ' "$path8"
 
@@ -4480,7 +4466,6 @@ sed -i '/^    void postHiding() {$/i\
             return;\
         }\
         mAlicePrefetchGeneration++;\
-        mAliceRestoreGeneration++;\
         if (!mTrackingTabs) return;\
         mAliceDeferredNewTabLaunchTypes.clear();\
         mAliceDeferNewTabModelUpdate = true;\
@@ -4608,7 +4593,7 @@ sed -i '/^    private void registerLayoutChangeListener() {$/i\
         mMediator.resumeAliceTabList();\
     }\
 \
-    /** 当前标签截图更新后刷新卡片 fetcher。 */\
+    /** 当前标签截图返回后立即刷新卡片 fetcher。 */\
     void refreshAliceCurrentThumbnail() {\
         mMediator.refreshAliceCurrentThumbnail();\
     }\
@@ -4618,10 +4603,6 @@ sed -i '/^    private void registerLayoutChangeListener() {$/i\
         mMediator.prepareAliceTabListForNewTab();\
     }\
 \
-    /** fetcher 常驻后无需动画结束后恢复卡片数据。 */\
-    void restoreAliceTabsAfterAnimation() {\
-        mMediator.restoreAliceTabsAfterAnimation();\
-    }\
     // Alice patch end 0036\
 \
 ' "$path1"
@@ -4642,19 +4623,14 @@ sed -i '/^    \/\*\* Performs hard cleanup which saves price drop information\. 
         mTabListCoordinator.prefetchAliceThumbnails();\
     }\
 \
-    /** Hub 动画的首帧前刷新当前卡缩略图，避免卡片等动画结束后才出现。 */\
-    public void refreshAliceCurrentTabPreviewBeforeAnimation() {\
+    /** 在入场动画创建前接入同一次当前标签截图，完成后立即刷新当前卡。 */\
+    public void refreshAliceCurrentTabPreviewBeforeEntry() {\
         mTabListCoordinator.refreshAliceCurrentThumbnail();\
     }\
 \
     /** 新建标签页前停止保留列表更新，避免新卡提前插入 Hub。 */\
     public void prepareAliceNewTabHiding() {\
         mTabListCoordinator.prepareAliceTabListForNewTab();\
-    }\
-\
-    /** fetcher 常驻后无需动画结束后恢复卡片数据。 */\
-    public void restoreAliceTabsAfterAnimation() {\
-        mTabListCoordinator.restoreAliceTabsAfterAnimation();\
     }\
 \
     /** @return 横向牌堆是否可直接复用当前已跟踪的标签列表。 */\
@@ -4677,7 +4653,6 @@ sed -i '/^                    mIsAnimatingSupplier.set(false);$/a\
                     if (mIsVisibleSupplier.get()\
                             \&\& coordinator != null\
                             \&\& shouldRetainAliceTabSwitcherCoordinator()) {\
-                        coordinator.restoreAliceTabsAfterAnimation();\
                         coordinator.prefetchAliceThumbnails();\
                     }\
                     // Alice patch end 0036\
@@ -4723,22 +4698,6 @@ sed -i '/^    public static void onViewRecycled(PropertyModel model, View view) 
         }\
         // Alice patch end 0036\
 ' "$path18"
-
-# ---------- 8.3) TabSwitcherPaneCoordinator：点击后跟随 Hub 动画进度 ----------
-sed -i '/^    private void onVisibilityChanged(boolean visible) {$/i\
-    // Alice patch start 0036\
-    /** 从当前标签卡片启动离开 Hub 时的邻卡避让动画。 */\
-    void triggerAliceNeighborAvoidance(@Nullable Tab tab) {\
-        if (tab == null) return;\
-        TabListRecyclerView recyclerView = mTabListCoordinator.getContainerView();\
-        if (!AliceTabStackHelper.isStackLayout(recyclerView)) return;\
-        int position = mTabListCoordinator.getIndexFromTabId(tab.getId());\
-        if (position == TabModel.INVALID_TAB_INDEX) return;\
-        AliceTabStackHelper.animateNeighborAvoidance(recyclerView, position);\
-    }\
-    // Alice patch end 0036\
-\
-' "$path13"
 
 sed -i '/^    public Rect getTabThumbnailRect(int tabId) {$/i\
     // Alice patch start 0036\
@@ -4811,6 +4770,22 @@ sed -i '/^    public void setInitialScrollIndexOffset() {$/,/^    }$/c\
         mTabListCoordinator.resetAliceStackToCurrentTab();\
     }\
     // Alice patch end 0036\
+' "$path13"
+
+# ---------- 8.3) TabSwitcherPaneCoordinator：点击后跟随 Hub 动画进度 ----------
+sed -i '/^    private void onVisibilityChanged(boolean visible) {$/i\
+    // Alice patch start 0036\
+    /** 从当前标签卡片启动离开 Hub 时的邻卡避让动画。 */\
+    void triggerAliceNeighborAvoidance(@Nullable Tab tab) {\
+        if (tab == null) return;\
+        TabListRecyclerView recyclerView = mTabListCoordinator.getContainerView();\
+        if (!AliceTabStackHelper.isStackLayout(recyclerView)) return;\
+        int position = mTabListCoordinator.getIndexFromTabId(tab.getId());\
+        if (position == TabModel.INVALID_TAB_INDEX) return;\
+        AliceTabStackHelper.animateNeighborAvoidance(recyclerView, position);\
+    }\
+    // Alice patch end 0036\
+\
 ' "$path13"
 
 # 横向样式的预览图使用未裁剪的完整变换矩形，避免右侧卡片只取到屏幕内残片。
@@ -5142,20 +5117,14 @@ sed -i '/^    private @Nullable GridLayoutManager mGridLayoutManager;$/a\
     /** 每次显示或隐藏都递增，用于终止过期的缩略图预取。 */\
     private int mAlicePrefetchGeneration;\
 \
-    /** 每次显示或隐藏都递增，用于终止过期的卡片数据恢复。 */\
-    private int mAliceRestoreGeneration;\
-\
     /** 新建标签页并隐藏 Hub 期间保留观察者，但延后插入新卡片。 */\
     private boolean mAliceDeferNewTabModelUpdate;\
 \
     /** 延后插入的标签及其原始启动类型。 */\
     private final SparseIntArray mAliceDeferredNewTabLaunchTypes = new SparseIntArray();\
 \
-    /** 首次建卡时只装配当前卡缩略图，其余卡片延后到入场动画结束。 */\
+    /** 首次建卡时只装配当前标签附近的缩略图。 */\
     private boolean mAliceDeferInitialThumbnailFetchers;\
-\
-    /** 首次入场动画结束后，逐帧补装其余卡片的缩略图 fetcher。 */\
-    private boolean mAliceRestoreThumbnailFetchersAfterAnimation;\
 \
     /** 横向牌堆隐藏时已解绑标签观察者，重新进入时再恢复。 */\
     private boolean mAliceTabObserversDetached;\

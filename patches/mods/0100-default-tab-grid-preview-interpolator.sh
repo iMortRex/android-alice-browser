@@ -1,6 +1,6 @@
 #!/bin/bash
-# 标签管理页默认网格样式：预览图进入时前慢后快、退出时前快后慢，
-# 并使用独立的非线性曲线，把动画速度提高到原来的 1.2 倍。
+# 标签管理页默认网格样式：进入和退出共用独立的非线性预览曲线，
+# 并把动画速度提高到原来的 1.2 倍。
 
 set -e
 
@@ -18,14 +18,9 @@ sed -i '/^    private final boolean mIsIncognito;$/a\
     // Alice patch start 0100\
     private static final long ALICE_DEFAULT_GRID_PREVIEW_BASE_DURATION_MS = 325L;\
     private static final float ALICE_DEFAULT_GRID_PREVIEW_SPEED_MULTIPLIER = 1.2f;\
-    private static final Interpolator ALICE_DEFAULT_GRID_PREVIEW_EXIT_INTERPOLATOR =\
+    private static final Interpolator ALICE_DEFAULT_GRID_PREVIEW_INTERPOLATOR =\
             androidx.core.view.animation.PathInterpolatorCompat.create(\
                     0.12f, 0.58f, 0.30f, 1.0f);\
-    private static final Interpolator ALICE_DEFAULT_GRID_PREVIEW_ENTER_INTERPOLATOR =\
-            input ->\
-                    1f\
-                            - ALICE_DEFAULT_GRID_PREVIEW_EXIT_INTERPOLATOR\
-                                    .getInterpolation(1f - input);\
     private static final String ALICE_TAB_SWITCHER_STYLE_PREF = "alice_tab_switcher_style";\
     private static final int ALICE_TAB_SWITCHER_STYLE_HORIZONTAL = 2;\
     private static final int ALICE_TAB_SWITCHER_STYLE_HORIZONTAL_NO_REORDER = 3;\
@@ -61,10 +56,8 @@ sed -i '/^        mDurationMs = durationMs;$/c\
                 : durationMs;\
         // Alice patch end 0100' "$path1"
 
-# 默认网格进入时前慢后快，退出时保持前快后慢。
+# 默认网格的进入和退出使用同一条曲线。
 sed -i '/^        return Interpolators\.EMPHASIZED;$/c\
         // Alice patch start 0100\
-        return animationType == HubLayoutAnimationType.SHRINK_TAB\
-                ? ALICE_DEFAULT_GRID_PREVIEW_ENTER_INTERPOLATOR\
-                : ALICE_DEFAULT_GRID_PREVIEW_EXIT_INTERPOLATOR;\
+        return ALICE_DEFAULT_GRID_PREVIEW_INTERPOLATOR;\
         // Alice patch end 0100' "$path1"
