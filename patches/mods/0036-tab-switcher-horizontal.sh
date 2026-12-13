@@ -6042,7 +6042,9 @@ sed -i '/^    public void destroy() {$/a\
         // Alice patch end 0036\
 ' "$path23"
 
-sed -i '/^    public @BackPressResult int handleBackPress() {$/i\
+sed -i '/^    @Override$/{
+    N
+    /^    @Override\n    public @BackPressResult int handleBackPress() {$/i\
     // Alice patch start 0036\
     /** 等当前标签可用后再创建默认 Pane，确保卡片 ViewHolder 池已真正完成预热。 */\
     private void prewarmAliceDefaultPane() {\
@@ -6060,9 +6062,8 @@ sed -i '/^    public @BackPressResult int handleBackPress() {$/i\
             pane.notifyLoadHint(LoadHint.WARM);\
         }\
     }\
-    // Alice patch end 0036\
-\
-' "$path23"
+    // Alice patch end 0036
+}' "$path23"
 
 # ---------- 15) TabSwitcherPaneBase：仅横向样式调整预览图动画时长 ----------
 sed -i '/^    public HubLayoutAnimatorProvider createHideHubLayoutAnimatorProvider(/,/^    }$/ s|^        @ColorInt int backgroundColor = getExpandAnimationBackgroundColor(tab);$|        // Alice patch start 0036\n        @Nullable TabSwitcherPaneCoordinator aliceCoordinator =\n                getTabSwitcherPaneCoordinator();\n        if (aliceCoordinator != null) {\n            aliceCoordinator.prepareHiding();\n            aliceCoordinator.triggerAliceNeighborAvoidance(tab);\n        }\n        // Alice patch end 0036\n\n        @ColorInt int backgroundColor = getExpandAnimationBackgroundColor(tab);|' "$path4"

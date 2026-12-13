@@ -84,9 +84,9 @@ sed -i '/^    private void doTabSwitchAnimation(float start, float end, long dur
                         ALICE_SWIPE_SETTLE_MIN_MS,\
                         ALICE_SWIPE_SETTLE_MAX_MS);\
     }\
-    // Alice patch end 0098\
-\
-    private void doTabSwitchAnimation(float start, float end, long duration) {$/a\
+    // Alice patch end 0098' "$path3"
+
+sed -i '/^    private void doTabSwitchAnimation(float start, float end, long duration) {$/a\
         // Alice patch start 0098\
         CompositorAnimator alicePreviousAnimation = mAliceSwipeBounceAnimation;\
         mAliceSwipeBounceAnimation = null;\
@@ -95,11 +95,11 @@ sed -i '/^    private void doTabSwitchAnimation(float start, float end, long dur
 
 sed -i 's|^        float start = mOffsetTarget;$|        // Alice patch start 0098\
         float start = mOffset;\
-        // Alice patch end 0098|; s|^        long duration = (long) (ANIMATION_SPEED_SCREEN_MS \\* Math.abs(start - end) / getWidth());$|        // Alice patch start 0098\
+        // Alice patch end 0098|; s|^        long duration = (long) (ANIMATION_SPEED_SCREEN_MS \* Math.abs(start - end) / getWidth());$|        // Alice patch start 0098\
         long duration = calculateAliceSwipeSettleDuration(start, end);\
         // Alice patch end 0098|' "$path3"
 
-sed -i '/^    public void swipeFlingOccurred($/a\
+sed -i '/^        \/\/ Use the velocity to add on final step which simulate a fling.$/i\
         // Alice patch start 0098\
         mAliceSwipeReleaseVelocity = vx;\
         // Alice patch end 0098' "$path3"

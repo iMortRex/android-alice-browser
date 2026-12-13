@@ -143,7 +143,9 @@ sed -i '/^    private void cacheTabBitmap(Tab tabToCache) {$/i\
 \
 ' "$path4"
 
-sed -i '/^                    public void onCrash(Tab tab) {$/i\
+sed -i '/^                    @Override$/{
+    N
+    /^                    @Override\n                    public void onCrash(Tab tab) {$/i\
                     // Alice patch start 0088\
                     @Override\
                     public void onContentChanged(Tab tab) {\
@@ -173,9 +175,8 @@ sed -i '/^                    public void onCrash(Tab tab) {$/i\
                             scheduleAliceNewTabPreviewCapture(tab);\
                         }\
                     }\
-                    // Alice patch end 0088\
-\
-' "$path4"
+                    // Alice patch end 0088
+}' "$path4"
 
 # 延迟约一帧启动收起动画，供标签切换产生的布局和绘制任务先落地。
 sed -i '/^public class HubLayout extends Layout implements HubLayoutController, AppHeaderObserver {$/a\

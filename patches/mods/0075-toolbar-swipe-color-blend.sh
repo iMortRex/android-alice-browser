@@ -211,7 +211,6 @@ sed -i '/^    private void updateBackgroundColor() {$/a\
 
 sed -i '/^    public void getProgressBarDrawingInfo(DrawingInfo drawingInfoOut) {$/i\
     // Alice patch start 0075\
-    @Override\
     public void setToolbarSwipeColorLocked(boolean locked) {\
         mAliceSwipeColorLocked = locked;\
         if (!locked) {\
@@ -238,6 +237,8 @@ sed -i '/^    public void getProgressBarDrawingInfo(DrawingInfo drawingInfoOut) 
     }\
 \
     // Alice patch end 0075\
+\
+    @Override\
 ' "$path6"
 
 sed -i '/^    public void setToolbarColorsForSwipe($/,/^    }$/ s|^        setBackgroundColor(toolbarColor);$|        // Alice patch start 0075\
@@ -258,7 +259,6 @@ sed -i '/^    public int getToolbarBackgroundColor() {$/a\
 
 sed -i '/^    public int getToolbarBackgroundColor() {$/i\
     // Alice patch start 0075\
-    @Override\
     public void startToolbarSwipeContentCrossfade(\
             @Nullable Tab targetTab, @ColorInt int toolbarColor) {\
         removeCallbacks(mAliceSwipeContentRestore);\
@@ -430,6 +430,7 @@ sed -i '/^    public int getToolbarBackgroundColor() {$/i\
 \
     // Alice patch end 0075\
 \
+    @Override\
 ' "$path6"
 
 # 清理横滑地址栏交叉淡化覆盖层。

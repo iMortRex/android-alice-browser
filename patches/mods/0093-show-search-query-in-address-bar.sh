@@ -641,7 +641,7 @@ sed -i '/^    public static void setShouldShowUrlForTesting(boolean shouldShow) 
         String encodedQuery = actualUri.getEncodedQuery();\
         if (TextUtils.isEmpty(encodedQuery)) return values;\
         for (String pair : encodedQuery.split("&")) {\
-            int separatorIndex = pair.indexOf('=');\
+            int separatorIndex = pair.indexOf("=");\
             String encodedName =\
                     separatorIndex < 0 ? pair : pair.substring(0, separatorIndex);\
             String encodedValue =\
