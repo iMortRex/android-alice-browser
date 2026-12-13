@@ -274,6 +274,9 @@ public final class AliceTabStackHelper {
     /** 点击卡片时左右邻卡的放大增量。 */
     private static final float TAP_NEIGHBOR_SCALE_GAIN = 0.2f;
 
+    /** 左侧卡片向外避让时不再额外放大，避免覆盖并压过离开的焦点卡。 */
+    private static final float TAP_LEFT_NEIGHBOR_SCALE_GAIN = 0f;
+
     /** 点击后两侧卡片完全移出屏幕的时长。 */
     private static final long TAP_CARD_EXIT_DURATION_MS = 230L;
 
@@ -2543,7 +2546,8 @@ public final class AliceTabStackHelper {
                             }
                             int distance = Math.abs(position - mTapFocusPosition);
                             float scaleGain =
-                                    TAP_NEIGHBOR_SCALE_GAIN / Math.max(1, distance);
+                                    getTapNeighborScaleGain(
+                                            position, mTapFocusPosition, distance);
                             float translationX =
                                     getCardExitTranslationX(
                                             child, position, scaleGain, mTapFocusPosition);
@@ -2656,7 +2660,9 @@ public final class AliceTabStackHelper {
                     continue;
                 }
                 int distance = Math.abs(position - mEnterFocusPosition);
-                float scaleGain = TAP_NEIGHBOR_SCALE_GAIN / Math.max(1, distance);
+                float scaleGain =
+                        getTapNeighborScaleGain(
+                                position, mEnterFocusPosition, distance);
                 float baseScale = getScaleForDistance(getEffectiveDistance(position));
                 float targetScale = baseScale + scaleGain;
                 float cardProgress =
@@ -2685,6 +2691,15 @@ public final class AliceTabStackHelper {
             final float exponent =
                     Math.min(2.2f, 0.55f + Math.max(0, distance - 1) * 0.22f);
             return (float) Math.pow(clampedProgress, exponent);
+        }
+
+        private static float getTapNeighborScaleGain(
+                int position, int focusPosition, int distance) {
+            final float maxGain =
+                    position < focusPosition
+                            ? TAP_LEFT_NEIGHBOR_SCALE_GAIN
+                            : TAP_NEIGHBOR_SCALE_GAIN;
+            return maxGain / Math.max(1, distance);
         }
 
         void resetTapAnimationIfNotEntering() {
