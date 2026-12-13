@@ -76,19 +76,31 @@ sed -i '/^        super\.onLayout(changed, l, t, r, b);$/a\
 sed -i '/^    Rect getRectOfTabThumbnail(int tabIndex) {$/i\
     // Alice patch start 0048\
     void scrollToPositionWithOffset(int index, int offset) {\
-        LinearLayoutManager layoutManager =\
-                assumeNonNull((LinearLayoutManager) getLayoutManager());\
+        // Alice patch start 0036\
+        RecyclerView.LayoutManager layoutManager = getLayoutManager();\
+        if (layoutManager == null) return;\
+        AliceTabStackHelper.scrollToPositionWithOffset(this, index, offset);\
+        // Alice patch end 0036\
+        if (AliceTabStackHelper.isStackLayout(this)) {\
+            mAliceInitialScrollRequested = false;\
+            mAliceInitialScrollWaitFrames = 0;\
+            mAliceInitialScrollCompletionRunnable = null;\
+            return;\
+        }\
         mAliceInitialScrollRequested = true;\
         mAliceInitialScrollIndex = index;\
         mAliceInitialScrollOffset = offset;\
         mAliceInitialScrollWaitFrames = 0;\
-        layoutManager.scrollToPositionWithOffset(index, offset);\
         if (!isLayoutRequested()) {\
             requestLayout();\
         }\
     }\
 \
     void runAfterInitialScroll(Runnable runnable) {\
+        if (AliceTabStackHelper.isStackLayout(this)) {\
+            postOnAnimation(runnable);\
+            return;\
+        }\
         if (mAliceInitialScrollRequested) {\
             mAliceInitialScrollCompletionRunnable = runnable;\
         } else {\
@@ -175,11 +187,11 @@ sed -i '/^            if (holder == null) return;$/c\
             // Alice patch end 0048' "$path1"
 
 # 在收缩动画数据创建前先设置初始滚动索引偏移。
-sed -i '0,/^        SyncOneshotSupplier<ShrinkExpandAnimationData> animationDataSupplier =$/s//        \/\/ Alice patch start 0048\n        setInitialScrollIndexOffset();\n        \/\/ Alice patch end 0048\n&/' "$path4"
+sed -i '0,/^        SyncOneshotSupplier<ShrinkExpandAnimationData> animationDataSupplier =$/s//        \/\/ Alice patch start 0048\n        if (!shouldRetainAliceTabSwitcherCoordinator()) {\n            setInitialScrollIndexOffset();\n        }\n        \/\/ Alice patch end 0048\n&/' "$path4"
 
 # 展开动画不再等待 Tab 布局，改为下一帧直接提供动画数据。
 sed -i 's|^        coordinator\.waitForLayoutWithTab(tabId, provideAnimationData);$|        // Alice patch start 0048\
-        if (isShrink) {\
+        if (isShrink \&\& !shouldRetainAliceTabSwitcherCoordinator()) {\
             coordinator.waitForLayoutWithTab(tabId, provideAnimationData);\
         } else {\
             hubContainerView.postOnAnimation(provideAnimationData);\
@@ -217,17 +229,24 @@ sed -i '/^            assert assumeNonNull(holder\.model) == mAwaitingModel;$/i\
                 mRecyclerView.postOnAnimation(this::checkAwaitingLayout);\
                 return;\
             }\
-            if (!aliceGeometryRect.equals(mAliceAwaitingGeometryRect)) {\
-                mAliceAwaitingGeometryRect.set(aliceGeometryRect);\
-                mAliceAwaitingGeometryStableFrames = 1;\
-                mRecyclerView.postOnAnimation(this::checkAwaitingLayout);\
-                return;\
+            if (AliceTabStackHelper.isStackLayout(mRecyclerView)) {\
+                // 自定义横向布局在目标卡片完成一次有效布局后位置已经确定，\
+                // 不需要 Grid 用于等待滚动落位的三帧稳定门槛。\
+                mAliceAwaitingGeometryRect.setEmpty();\
+                mAliceAwaitingGeometryStableFrames = 0;\
+            } else {\
+                if (!aliceGeometryRect.equals(mAliceAwaitingGeometryRect)) {\
+                    mAliceAwaitingGeometryRect.set(aliceGeometryRect);\
+                    mAliceAwaitingGeometryStableFrames = 1;\
+                    mRecyclerView.postOnAnimation(this::checkAwaitingLayout);\
+                    return;\
+                }\
+                mAliceAwaitingGeometryStableFrames++;\
+                if (mAliceAwaitingGeometryStableFrames < 3) {\
+                    mRecyclerView.postOnAnimation(this::checkAwaitingLayout);\
+                    return;\
+                }\
+                mAliceAwaitingGeometryStableFrames = 0;\
             }\
-            mAliceAwaitingGeometryStableFrames++;\
-            if (mAliceAwaitingGeometryStableFrames < 3) {\
-                mRecyclerView.postOnAnimation(this::checkAwaitingLayout);\
-                return;\
-            }\
-            mAliceAwaitingGeometryStableFrames = 0;\
             // Alice patch end 0048\
 ' "$path1"

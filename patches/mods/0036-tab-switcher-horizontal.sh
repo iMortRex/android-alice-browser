@@ -18,7 +18,7 @@
 #   - 向上滑关闭标签；长按水平拖拽调整顺序，普通左右滑仍用来滚动卡片列表。
 #   - 长按排序时所有卡片缩放到 50% 并紧挨展开，松手后还原并吸附落位。
 #   - 上滑关闭时左侧卡片会向右挤压；点击时中心卡和邻卡严格跟随 Hub 预览图动画进度。
-#   - 上滑关闭提交删除前先完成左侧卡片补位，避免模型更新把补位动画截断。
+#   - 上滑拖动和松手共用同一补位进度，连续关闭会合并到同一次布局事务。
 #   - 小窗中的卡片和 Hub 预览图统一使用视图全局变换坐标，卡片高度避开底部工具栏，
 #     小窗中列表容器左右 padding 清零，并且不使用底部搜索框的额外留白。
 #   - 设置里改样式后不用重启浏览器：下次打开标签管理页时会自动切换布局。
@@ -83,6 +83,7 @@ import android.app.Activity;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.SparseArray;
 import android.view.Choreographer;
 import android.view.View;
 import android.view.ViewParent;
@@ -90,14 +91,17 @@ import android.view.ViewTreeObserver;
 import android.view.VelocityTracker;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import org.chromium.base.Log;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.tab_ui.R;
+import java.util.ArrayList;
 import java.util.WeakHashMap;
 
 /**
@@ -112,6 +116,9 @@ import java.util.WeakHashMap;
  */
 @NullMarked
 public final class AliceTabStackHelper {
+    private static final String TAG = "AliceStack";
+    private static final boolean DEBUG_SWIPE_LOGGING = false;
+
     /** SharedPreferences key（与设置页保持一致）。 */
     public static final String PREF_TAB_SWITCHER_STYLE = "alice_tab_switcher_style";
 
@@ -145,7 +152,7 @@ public final class AliceTabStackHelper {
     /** 相邻两次后台缩略图预热之间的间隔，优先保证前台流畅。 */
     static final long PREFETCH_INTERVAL_MS = 180L;
 
-    /** 上滑关闭提交模型删除前，显式完成左侧卡片补位动画的时长。 */
+    /** 上滑关闭后卡片重定向补位、让位动画的时长。 */
     private static final long SWIPE_REPLACEMENT_DURATION_MS = 180L;
 
     /** 横向牌堆显示时的 ViewHolder 缓存数量。 */
@@ -157,7 +164,7 @@ public final class AliceTabStackHelper {
     /** 左侧重叠卡片只附着有限层数，避免标签很多时把全部历史卡片都留在 RecyclerView。 */
     private static final int MAX_ATTACHED_LEFT_CARDS = 5;
 
-    /** 右侧展开间距较大，额外附着超过三张也不会产生可见收益。 */
+    /** 右侧预附着三张，关闭卡片后每张幸存卡都能从真实当前位置开始补位。 */
     private static final int MAX_ATTACHED_RIGHT_CARDS = 3;
 
     /** 卡片高度 = 去掉浏览器顶部/底部控制栏后的可用高度 × 这个比例。 */
@@ -214,7 +221,7 @@ public final class AliceTabStackHelper {
     /** 竖直居中的微调：正数 = 整组卡片往下挪「可视区高度 × 这个比例」。 */
     private static final float VERTICAL_BIAS_FRACTION = 0.035f;
 
-    /** 上滑关闭时左侧卡片的挤压幅度。 */
+    /** 上滑关闭时左侧卡片的向右挤压幅度。 */
     private static final float SWIPE_PUSH_FRACTION = 0.8f;
 
     /** 快速斜上滑关闭所需的最小纵向距离（dp）。 */
@@ -950,13 +957,92 @@ public final class AliceTabStackHelper {
             @Nullable RecyclerView recyclerView,
             int anchorPosition,
             @Nullable Runnable onComplete) {
-        if (recyclerView == null) return false;
+        if (recyclerView == null || anchorPosition == RecyclerView.NO_POSITION) return false;
         RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();
         if (layoutManager instanceof AliceStackLayoutManager stackLayoutManager) {
             stackLayoutManager.finishSwipeReplacementAndThen(anchorPosition, onComplete);
             return true;
         }
         return false;
+    }
+
+    /** ItemTouchHelper 绘制前读取补位卡片的当前水平位移。 */
+    public static float getSwipeFillTranslationX(
+            @Nullable RecyclerView recyclerView, @Nullable View child) {
+        if (recyclerView == null || child == null) return 0f;
+        RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();
+        return layoutManager instanceof AliceStackLayoutManager stackLayoutManager
+                ? stackLayoutManager.getSwipeFillTranslationX(child)
+                : 0f;
+    }
+
+    /** ItemTouchHelper 覆盖 translationX 后，把补位动画的当前帧写回卡片。 */
+    public static void restoreSwipeFillTranslationX(
+            @Nullable RecyclerView recyclerView,
+            @Nullable View child,
+            float translationX) {
+        if (recyclerView == null || child == null) return;
+        RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();
+        if (layoutManager instanceof AliceStackLayoutManager stackLayoutManager) {
+            stackLayoutManager.restoreSwipeFillTranslationX(child, translationX);
+        }
+    }
+
+    public static int getFirstVisibleItemPosition(@Nullable RecyclerView recyclerView) {
+        if (recyclerView == null) return RecyclerView.NO_POSITION;
+        RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();
+        if (layoutManager instanceof AliceStackLayoutManager stackLayoutManager) {
+            return stackLayoutManager.findFirstVisibleItemPosition();
+        }
+        return layoutManager instanceof LinearLayoutManager linearLayoutManager
+                ? linearLayoutManager.findFirstVisibleItemPosition()
+                : RecyclerView.NO_POSITION;
+    }
+
+    public static void scrollToPositionWithOffset(
+            @Nullable RecyclerView recyclerView, int position, int offset) {
+        if (recyclerView == null) return;
+        RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();
+        if (layoutManager instanceof AliceStackLayoutManager stackLayoutManager) {
+            stackLayoutManager.scrollToPositionWithOffset(position, offset);
+        } else if (layoutManager instanceof LinearLayoutManager linearLayoutManager) {
+            linearLayoutManager.scrollToPositionWithOffset(position, offset);
+        }
+    }
+
+    public static int getLastVisibleItemPosition(@Nullable RecyclerView recyclerView) {
+        if (recyclerView == null) return RecyclerView.NO_POSITION;
+        RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();
+        if (layoutManager instanceof AliceStackLayoutManager stackLayoutManager) {
+            return stackLayoutManager.findLastVisibleItemPosition();
+        }
+        return layoutManager instanceof LinearLayoutManager linearLayoutManager
+                ? linearLayoutManager.findLastVisibleItemPosition()
+                : RecyclerView.NO_POSITION;
+    }
+
+    public static int getFirstCompletelyVisibleItemPosition(
+            @Nullable RecyclerView recyclerView) {
+        if (recyclerView == null) return RecyclerView.NO_POSITION;
+        RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();
+        if (layoutManager instanceof AliceStackLayoutManager stackLayoutManager) {
+            return stackLayoutManager.findFirstCompletelyVisibleItemPosition();
+        }
+        return layoutManager instanceof LinearLayoutManager linearLayoutManager
+                ? linearLayoutManager.findFirstCompletelyVisibleItemPosition()
+                : RecyclerView.NO_POSITION;
+    }
+
+    public static int getLastCompletelyVisibleItemPosition(
+            @Nullable RecyclerView recyclerView) {
+        if (recyclerView == null) return RecyclerView.NO_POSITION;
+        RecyclerView.LayoutManager layoutManager = recyclerView.getLayoutManager();
+        if (layoutManager instanceof AliceStackLayoutManager stackLayoutManager) {
+            return stackLayoutManager.findLastCompletelyVisibleItemPosition();
+        }
+        return layoutManager instanceof LinearLayoutManager linearLayoutManager
+                ? linearLayoutManager.findLastCompletelyVisibleItemPosition()
+                : RecyclerView.NO_POSITION;
     }
 
     /** 点击发生时冻结补位，保留卡片当前屏幕位置。 */
@@ -1087,7 +1173,10 @@ public final class AliceTabStackHelper {
         for (int i = 0; i < recyclerView.getChildCount(); i++) {
             View child = recyclerView.getChildAt(i);
             if (child == null) continue;
-            if (stackLayoutManager.isTapAnimating(child)) continue;
+            if (stackLayoutManager.isTapAnimating(child)
+                    || stackLayoutManager.isSwipeFillAnimating(child)) {
+                continue;
+            }
             final int position = recyclerView.getChildAdapterPosition(child);
             if (position == RecyclerView.NO_POSITION) continue;
             applyChildTransform(
@@ -1113,8 +1202,22 @@ public final class AliceTabStackHelper {
         child.setTranslationZ(0f);
     }
 
+    /** 一次虚拟删除及其真实关闭回调。 */
+    private static final class AliceSwipeDismissal {
+        final int position;
+        @Nullable Runnable completion;
+        boolean releaseAnimationStarted;
+        boolean committed;
+        boolean targetShifted;
+
+        AliceSwipeDismissal(int position) {
+            this.position = position;
+        }
+    }
+
     /** 用中心卡进度驱动整组卡片布局。 */
-    private static final class AliceStackLayoutManager extends LinearLayoutManager {
+    private static final class AliceStackLayoutManager extends RecyclerView.LayoutManager
+            implements ItemTouchHelper.ViewDropHandler {
         private final RecyclerView mRecyclerView;
         private final BrowserControlsStateProvider mBrowserControls;
         private final @Nullable Runnable mOnLayoutCompleted;
@@ -1176,11 +1279,11 @@ public final class AliceTabStackHelper {
         private boolean mSwipeCommitted;
         private int mDismissingPosition = RecyclerView.NO_POSITION;
         private boolean mSwipeReplacementActive;
-        private float mSwipeReplacementFraction;
+        private boolean mSwipeVirtualTargetActive;
         private float mSwipeReplacementStartProgress;
         private float mSwipeReplacementTargetProgress;
-        private float mSwipeReplacementStartSwipeProgress;
-        private float mSwipeReplacementStartPushProgress;
+        private final ArrayList<AliceSwipeDismissal> mSwipeDismissals = new ArrayList<>();
+        private boolean mSwipeReplacementCompletionInProgress;
         private boolean mSwipeUndoOffsetValid;
         private float mSwipeUndoRelativeOffset;
         private int mSwipeUndoRestoredPosition = RecyclerView.NO_POSITION;
@@ -1189,7 +1292,10 @@ public final class AliceTabStackHelper {
         private float mSwipeUndoDropProgress;
         private @Nullable View mSwipeUndoRestoredView;
         private @Nullable ValueAnimator mSwipeUndoAnimator;
-        private @Nullable ValueAnimator mSwipeReplacementAnimator;
+        private final SparseArray<Float> mSwipeFillStartDistances = new SparseArray<>();
+        private @Nullable ValueAnimator mSwipeFillAnimator;
+        private float mSwipeFillProgress;
+        private boolean mSwipeFillTargetLayoutApplied;
         private boolean mSwipeFillPending;
         private boolean mSwipeFillFrozen;
         private int mTapFocusPosition = RecyclerView.NO_POSITION;
@@ -1202,6 +1308,8 @@ public final class AliceTabStackHelper {
         private boolean mEnterAnimationPreDrawRegistered;
         private final WeakHashMap<View, Boolean> mTapAnimatingViews = new WeakHashMap<>();
         private RecyclerView.@Nullable ItemAnimator mSavedItemAnimator;
+        private RecyclerView.@Nullable ItemAnimator mSwipeSavedItemAnimator;
+        private boolean mSwipeItemAnimatorRestorePending;
         private RecyclerView.@Nullable ItemAnimator mReorderSavedItemAnimator;
         private final Runnable mSnapRunnable = this::performSnap;
         private final Runnable mTapResetRunnable = this::resetTapAnimationIfNotEntering;
@@ -1216,7 +1324,7 @@ public final class AliceTabStackHelper {
                 RecyclerView recyclerView,
                 BrowserControlsStateProvider browserControls,
                 @Nullable Runnable onLayoutCompleted) {
-            super(recyclerView.getContext(), LinearLayoutManager.HORIZONTAL, false);
+            super();
             mRecyclerView = recyclerView;
             mBrowserControls = browserControls;
             mOnLayoutCompleted = onLayoutCompleted;
@@ -1226,10 +1334,116 @@ public final class AliceTabStackHelper {
                             .getScaledTouchSlop();
         }
 
+        private void logManagerState(String phase) {
+            if (!DEBUG_SWIPE_LOGGING) return;
+            RecyclerView.ItemAnimator itemAnimator = mRecyclerView.getItemAnimator();
+            Log.i(
+                    TAG,
+                    "state phase="
+                            + phase
+                            + " itemCount="
+                            + getCurrentAdapterItemCount()
+                            + " childCount="
+                            + getChildCount()
+                            + " progress="
+                            + mProgress
+                            + " target="
+                            + mSwipeReplacementTargetProgress
+                            + " replacement="
+                            + mSwipeReplacementActive
+                            + " virtual="
+                            + mSwipeVirtualTargetActive
+                            + " dismiss="
+                            + mDismissingPosition
+                            + " committed="
+                            + mSwipeCommitted
+                            + " push="
+                            + mSwipePushProgress
+                            + " fillProgress="
+                            + mSwipeFillProgress
+                            + " fillAnimating="
+                            + (mSwipeFillAnimator != null)
+                            + " completionPending="
+                            + !areSwipeDismissalCompletionsReady()
+                            + " itemAnimator="
+                            + (itemAnimator == null
+                                    ? "null"
+                                    : itemAnimator.getClass().getSimpleName()));
+        }
+
+        private void logChildren(String phase) {
+            if (!DEBUG_SWIPE_LOGGING) return;
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child == null) continue;
+                Log.i(
+                        TAG,
+                        "child phase="
+                                + phase
+                                + " child#="
+                                + i
+                                + " layoutPos="
+                                + getPosition(child)
+                                + " adapterPos="
+                                + mRecyclerView.getChildAdapterPosition(child)
+                                + " left="
+                                + child.getLeft()
+                                + " x="
+                                + child.getX()
+                                + " tx="
+                                + child.getTranslationX()
+                                + " ty="
+                                + child.getTranslationY()
+                                + " scaleX="
+                                + child.getScaleX()
+                                + " scaleY="
+                                + child.getScaleY()
+                                + " alpha="
+                                + child.getAlpha()
+                                + " width="
+                                + child.getWidth()
+                                + " attached="
+                                + child.isAttachedToWindow());
+            }
+        }
+
+        @Override
+        public void onItemsAdded(
+                RecyclerView recyclerView, int positionStart, int itemCount) {
+            super.onItemsAdded(recyclerView, positionStart, itemCount);
+            if (DEBUG_SWIPE_LOGGING) {
+                Log.i(TAG, "items.added start=" + positionStart + " count=" + itemCount);
+            }
+            logManagerState("items.added");
+        }
+
+        @Override
+        public void onItemsRemoved(
+                RecyclerView recyclerView, int positionStart, int itemCount) {
+            super.onItemsRemoved(recyclerView, positionStart, itemCount);
+            if (DEBUG_SWIPE_LOGGING) {
+                Log.i(TAG, "items.removed start=" + positionStart + " count=" + itemCount);
+            }
+            logManagerState("items.removed");
+        }
+
+        @Override
+        public void onItemsMoved(
+                RecyclerView recyclerView, int from, int to, int itemCount) {
+            super.onItemsMoved(recyclerView, from, to, itemCount);
+            if (DEBUG_SWIPE_LOGGING) {
+                Log.i(TAG, "items.moved from=" + from + " to=" + to + " count=" + itemCount);
+            }
+            logManagerState("items.moved");
+        }
+
         @Override
         public void onLayoutChildren(RecyclerView.Recycler recycler, RecyclerView.State state) {
             final int itemCount = state.getItemCount();
+            logManagerState("onLayout.begin");
+            logChildren("onLayout.before");
             if (itemCount == 0) {
+                cancelSwipeFillAnimations();
                 removeAndRecycleAllViews(recycler);
                 mProgress = 0f;
                 mPendingScroll = false;
@@ -1254,10 +1468,20 @@ public final class AliceTabStackHelper {
             }
             mDidInitialLayout = true;
 
-            if (!mStackDragActive) {
-                detachAndScrapAttachedViews(recycler);
-            }
             fillVisible(recycler, itemCount, cardWidthPx, cardHeightPx);
+            if (mSwipeVirtualTargetActive
+                    && mSwipeFillAnimator == null
+                    && mSwipeFillProgress >= 0.999f) {
+                mSwipeFillTargetLayoutApplied = true;
+            }
+            if (mSwipeItemAnimatorRestorePending) {
+                mRecyclerView.postOnAnimation(this::restoreSwipeItemAnimatorWhenIdle);
+            }
+            if (!mSwipeDismissals.isEmpty()) {
+                mRecyclerView.post(this::completeSwipeReplacementAfterFillIfReady);
+            }
+            logManagerState("onLayout.end");
+            logChildren("onLayout.after");
             runLayoutCompleted();
         }
 
@@ -1310,34 +1534,65 @@ public final class AliceTabStackHelper {
             return scrollDx;
         }
 
+        private @Nullable AliceSwipeDismissal findSwipeDismissal(int position) {
+            for (AliceSwipeDismissal dismissal : mSwipeDismissals) {
+                if (dismissal.position == position) return dismissal;
+            }
+            return null;
+        }
+
+        private @Nullable AliceSwipeDismissal findLastCommittedSwipeDismissal() {
+            for (int i = mSwipeDismissals.size() - 1; i >= 0; i--) {
+                AliceSwipeDismissal dismissal = mSwipeDismissals.get(i);
+                if (dismissal.committed) return dismissal;
+            }
+            return null;
+        }
+
+        private boolean isSwipeDismissed(int position) {
+            return findSwipeDismissal(position) != null;
+        }
+
+        private int getSwipeDismissedCountBelow(int position) {
+            int count = 0;
+            for (AliceSwipeDismissal dismissal : mSwipeDismissals) {
+                if (dismissal.position < position) count++;
+            }
+            return count;
+        }
+
+        private boolean areSwipeDismissalCompletionsReady() {
+            for (AliceSwipeDismissal dismissal : mSwipeDismissals) {
+                if (dismissal.completion == null) return false;
+            }
+            return true;
+        }
+
         void updateSwipeReplacement(int anchorPosition, float swipeProgress) {
             if (mSwipeFillFrozen) return;
-            if (mSwipeCommitted) return;
+            if (mSwipeCommitted) {
+                AliceSwipeDismissal dismissal = findSwipeDismissal(anchorPosition);
+                if (mSwipeVirtualTargetActive
+                        && dismissal != null
+                        && !dismissal.releaseAnimationStarted
+                        && mSwipeFillAnimator == null) {
+                    beginSwipeReplacementFill(anchorPosition);
+                }
+                return;
+            }
             final float clampedSwipeProgress = Math.max(0f, Math.min(1f, swipeProgress));
             if (!prepareSwipeReplacement(anchorPosition, clampedSwipeProgress)) return;
-
-            final float remainingSwipeProgress =
-                    1f - mSwipeReplacementStartSwipeProgress;
-            final float fraction =
-                    remainingSwipeProgress <= 0.001f
-                            ? 1f
-                            : Math.max(
-                                    0f,
-                                    Math.min(
-                                            1f,
-                                            (clampedSwipeProgress
-                                                            - mSwipeReplacementStartSwipeProgress)
-                                                    / remainingSwipeProgress));
-            mProgress =
-                    mSwipeReplacementStartProgress
-                            + (mSwipeReplacementTargetProgress
-                                            - mSwipeReplacementStartProgress)
-                                    * fraction;
-            mSwipeReplacementFraction = fraction;
-            mSwipePushProgress =
-                    mSwipeReplacementStartPushProgress * (1f - fraction);
-            mSwipePushActive = mSwipePushProgress > 0.001f;
-            mRecyclerView.requestLayout();
+            if (DEBUG_SWIPE_LOGGING) {
+                Log.i(
+                        TAG,
+                        "replacement.update anchor="
+                                + anchorPosition
+                                + " swipe="
+                                + clampedSwipeProgress
+                                + " pendingPush="
+                                + mSwipePushProgress);
+            }
+            beginSwipeReplacementFill(anchorPosition);
         }
 
         private boolean prepareSwipeReplacement(int anchorPosition, float swipeProgress) {
@@ -1346,103 +1601,236 @@ public final class AliceTabStackHelper {
             if (itemCount == 0) return false;
             mRecyclerView.removeCallbacks(mSnapRunnable);
             mRecyclerView.removeCallbacks(mSwipeClearRunnable);
+            // 上滑开始时列表可能仍在执行上一次横向滚动的吸附。先把滚动停在当时
+            // 的可见帧，后面记录到的才是卡片真实起点，而不是吸附终点。
+            if (mRecyclerView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {
+                mRecyclerView.stopScroll();
+            }
             mDismissingPosition = anchorPosition;
+            mSwipeDismissals.clear();
+            mSwipeDismissals.add(new AliceSwipeDismissal(anchorPosition));
             mSwipeReplacementActive = true;
             mSwipeReplacementStartProgress = mProgress;
             final int nearestProgress = Math.round(mProgress);
+            // 只有关闭中心卡时才把焦点交给左侧卡片；关闭其他位置的卡片保持
+            // 当前中心不变，让右侧幸存卡片实际向左补一格。
             mSwipeReplacementTargetProgress =
                     clampProgress(
-                            anchorPosition <= nearestProgress
+                            anchorPosition == nearestProgress
                                     ? mProgress - 1f
-                                    : nearestProgress,
+                                    : mProgress,
                             itemCount);
-            mSwipeReplacementStartSwipeProgress =
-                    Math.max(0f, Math.min(1f, swipeProgress));
-            mSwipeReplacementStartPushProgress = mSwipePushProgress;
             return true;
         }
 
         void finishSwipeReplacementAndThen(
                 int anchorPosition, @Nullable Runnable onComplete) {
+            logManagerState("finish.begin");
+            logChildren("finish.before");
             if (mSwipeFillFrozen) {
                 if (onComplete != null) {
                     runWithoutItemAnimations(onComplete);
                 }
                 return;
             }
-            prepareSwipeReplacement(anchorPosition, 1f);
+            AliceSwipeDismissal dismissal = findSwipeDismissal(anchorPosition);
+            if (dismissal == null && mSwipeCommitted && mSwipeVirtualTargetActive) {
+                addSwipeDismissalDuringFill(anchorPosition, 1f);
+                dismissal = findSwipeDismissal(anchorPosition);
+            }
+            if (dismissal == null) {
+                if (!prepareSwipeReplacement(anchorPosition, 1f)) {
+                    runWithoutItemAnimations(
+                            () -> {
+                                if (onComplete != null) onComplete.run();
+                            });
+                    return;
+                }
+                dismissal = findSwipeDismissal(anchorPosition);
+            }
+            if (dismissal == null) return;
+            dismissal.completion = onComplete != null ? onComplete : () -> {};
+            if (!dismissal.releaseAnimationStarted) {
+                beginSwipeReplacementFill(anchorPosition);
+            }
+            mRecyclerView.requestLayout();
+            mRecyclerView.post(this::completeSwipeReplacementAfterFillIfReady);
+        }
+
+        /**
+         * ItemTouchHelper 判定成功并开始飞出时立即接管补位。不能等到 {@code onSwiped}
+         * 才启动，否则飞出期间 clearView 或重新布局会先清掉卡片当前的挤压位置。
+         */
+        private void beginSwipeReplacementFill(int anchorPosition) {
+            AliceSwipeDismissal dismissal = findSwipeDismissal(anchorPosition);
+            if (dismissal != null) {
+                dismissal.committed = true;
+                dismissal.releaseAnimationStarted = true;
+            }
+            if (mSwipeFillAnimator != null) return;
             mRecyclerView.removeCallbacks(mSnapRunnable);
             mRecyclerView.removeCallbacks(mSwipeClearRunnable);
-            cancelSwipeReplacementAnimation();
+            suspendSwipeItemAnimator();
+            if (!mSwipeVirtualTargetActive) {
+                // onSwiped 直接到达时可能还没有拖动预览，先建立同一条虚拟布局。
+                captureSwipeFillStartDistances();
+                mSwipeVirtualTargetActive = true;
+                mProgress = mSwipeReplacementTargetProgress;
+                mSwipeFillProgress = 0f;
+            }
             mSwipeCommitted = true;
             mSwipeUndoRelativeOffset =
                     anchorPosition - Math.round(mSwipeReplacementStartProgress);
             mSwipeUndoOffsetValid = true;
-            final float startProgress = mProgress;
-            final float targetProgress = mSwipeReplacementTargetProgress;
-            final float startPushProgress = mSwipePushProgress;
-            final float distance = Math.abs(targetProgress - startProgress);
-            if (distance < 0.001f) {
-                finishSwipeReplacement(onComplete);
-                return;
+            mSwipePushProgress = 0f;
+            mSwipePushActive = false;
+            mSwipePushAnchor = RecyclerView.NO_POSITION;
+            mSwipeFillTargetLayoutApplied = false;
+            mSwipeFillPending = true;
+            if (DEBUG_SWIPE_LOGGING) {
+                Log.i(
+                        TAG,
+                        "release.virtual anchor="
+                                + anchorPosition
+                                + " start="
+                                + mSwipeReplacementStartProgress
+                                + " target="
+                                + mSwipeReplacementTargetProgress);
             }
-            ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
-            mSwipeReplacementAnimator = animator;
-            animator.setDuration(
-                    Math.max(
-                            1L,
-                            Math.round(
-                                    SWIPE_REPLACEMENT_DURATION_MS
-                                            * Math.min(1f, distance))));
+            logManagerState("release.requestLayout");
+            mRecyclerView.requestLayout();
+            final float startFillProgress = mSwipeFillProgress;
+            ValueAnimator animator =
+                    ValueAnimator.ofFloat(startFillProgress, 1f);
+            mSwipeFillAnimator = animator;
+            animator.setDuration(SWIPE_REPLACEMENT_DURATION_MS);
             animator.setInterpolator(
                     org.chromium.chrome.browser.hub.HubAnimationConstants
                             .ALICE_STACK_INTERPOLATOR);
             animator.addUpdateListener(
                     animation -> {
-                        if (mSwipeReplacementAnimator != animator) return;
-                        final float fraction = (float) animation.getAnimatedValue();
-                        mProgress =
-                                startProgress + (targetProgress - startProgress) * fraction;
-                        mSwipeReplacementFraction = fraction;
-                        mSwipePushProgress =
-                                startPushProgress * (1f - fraction);
-                        mSwipePushActive = mSwipePushProgress > 0.001f;
+                        mSwipeFillProgress = (float) animation.getAnimatedValue();
+                        mSwipeFillTargetLayoutApplied = false;
                         mRecyclerView.requestLayout();
                     });
             animator.addListener(
                     new android.animation.AnimatorListenerAdapter() {
                         @Override
                         public void onAnimationEnd(android.animation.Animator animation) {
-                            if (mSwipeReplacementAnimator != animator) return;
-                            mSwipeReplacementAnimator = null;
-                            finishSwipeReplacement(onComplete);
+                            if (mSwipeFillAnimator != animator) return;
+                            mSwipeFillAnimator = null;
+                            mSwipeFillProgress = 1f;
+                            mSwipeFillPending = false;
+                            if (DEBUG_SWIPE_LOGGING) {
+                                Log.i(TAG, "fill.end progress=" + mSwipeFillProgress);
+                            }
+                            mRecyclerView.requestLayout();
+                            mRecyclerView.post(
+                                    () -> completeSwipeReplacementAfterFillIfReady());
                         }
                     });
             animator.start();
         }
 
-        private void finishSwipeReplacement(@Nullable Runnable onComplete) {
-            mProgress = mSwipeReplacementTargetProgress;
-            mSwipeReplacementFraction = 1f;
+        /**
+         * 记录当前事务中每张卡的逻辑槽位。正在补位或正在上滑的卡也必须记录
+         * 当前帧，后续合并删除只能从这里继续，不能退回第一次事务的旧槽位。
+         */
+        private void captureSwipeFillStartDistances() {
+            mSwipeFillStartDistances.clear();
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child == null) continue;
+                int position = mRecyclerView.getChildAdapterPosition(child);
+                if (position == RecyclerView.NO_POSITION) continue;
+                mSwipeFillStartDistances.put(position, getEffectiveDistance(position));
+            }
+        }
+
+        private void cancelSwipeFillAnimations() {
+            cancelSwipeFillMotion();
+            if (areSwipeDismissalCompletionsReady() && !mSwipeDismissals.isEmpty()) {
+                completeSwipeReplacementAfterFill(/* force= */ true);
+                return;
+            }
+            mSwipeDismissals.clear();
+            restoreSwipeItemAnimatorWhenIdle();
+        }
+
+        private void cancelSwipeFillMotion() {
+            ValueAnimator animator = mSwipeFillAnimator;
+            mSwipeFillAnimator = null;
+            if (animator != null) animator.cancel();
+            if (mSwipeVirtualTargetActive) {
+                mProgress = mSwipeReplacementTargetProgress;
+                mSwipePushProgress = 0f;
+                mSwipePushActive = false;
+                mSwipePushAnchor = RecyclerView.NO_POSITION;
+            }
+            mSwipeFillStartDistances.clear();
+            mSwipeFillProgress = 0f;
+            mSwipeFillTargetLayoutApplied = false;
+            mSwipeFillPending = false;
+        }
+
+        private void completeSwipeReplacementAfterFillIfReady() {
+            if (mSwipeDismissals.isEmpty() || !areSwipeDismissalCompletionsReady()) return;
+            if (mSwipeFillAnimator != null) return;
+            if (!mSwipeFillTargetLayoutApplied) return;
+            completeSwipeReplacementAfterFill(/* force= */ false);
+        }
+
+        private void completeSwipeReplacementAfterFill(boolean force) {
+            if (mSwipeDismissals.isEmpty() || mSwipeReplacementCompletionInProgress) {
+                return;
+            }
+            if (!force && mSwipeFillAnimator != null) {
+                return;
+            }
+            mSwipeReplacementCompletionInProgress = true;
+            if (force) {
+                cancelSwipeFillMotion();
+            }
+            final ArrayList<AliceSwipeDismissal> dismissals =
+                    new ArrayList<>(mSwipeDismissals);
+            mSwipeDismissals.clear();
+            mSwipeCommitted = false;
+            mSwipePushAnchor = RecyclerView.NO_POSITION;
             mSwipePushProgress = 0f;
             mSwipePushActive = false;
-            mSwipePushAnchor = RecyclerView.NO_POSITION;
-            if (onComplete != null) runWithoutItemAnimations(onComplete);
             mDismissingPosition = RecyclerView.NO_POSITION;
             mSwipeReplacementActive = false;
-            mSwipeReplacementFraction = 0f;
-            mSwipeFillPending = true;
-            mSwipeCommitted = false;
+            mSwipeVirtualTargetActive = false;
+            mSwipeFillStartDistances.clear();
+            mSwipeFillProgress = 0f;
+            mSwipeFillTargetLayoutApplied = false;
+            mSwipeFillPending = false;
             mDiagonalSwipeCandidate = false;
             mDiagonalDirectionBypassPending = false;
+            runWithoutItemAnimations(
+                    () -> {
+                        for (AliceSwipeDismissal dismissal : dismissals) {
+                            if (dismissal.completion != null) dismissal.completion.run();
+                        }
+                    });
+            logManagerState("complete.afterCommit");
+            logChildren("complete.afterCommit");
+            mSwipeReplacementCompletionInProgress = false;
             mRecyclerView.requestLayout();
+            mRecyclerView.post(this::restoreSwipeItemAnimatorWhenIdle);
             mRecyclerView.post(this::snapToNearestCard);
         }
 
-        private void cancelSwipeReplacementAnimation() {
-            ValueAnimator animator = mSwipeReplacementAnimator;
-            mSwipeReplacementAnimator = null;
-            if (animator != null) animator.cancel();
+        boolean isSwipeFillAnimating(View child) {
+            return mSwipeFillAnimator != null && mSwipeVirtualTargetActive;
+        }
+
+        float getSwipeFillTranslationX(View child) {
+            return isSwipeFillAnimating(child) ? child.getTranslationX() : 0f;
+        }
+
+        void restoreSwipeFillTranslationX(View child, float translationX) {
+            if (isSwipeFillAnimating(child)) child.setTranslationX(translationX);
         }
 
         boolean finishSwipeFillForTap() {
@@ -1450,7 +1838,7 @@ public final class AliceTabStackHelper {
                 return false;
             }
             mSwipeFillFrozen = true;
-            mSwipeFillPending = false;
+            mSwipeFillPending = mSwipeFillAnimator != null;
             mRecyclerView.removeCallbacks(mSnapRunnable);
             mSnapPending = false;
             if (mRecyclerView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {
@@ -1460,28 +1848,50 @@ public final class AliceTabStackHelper {
         }
 
         private void runWithoutItemAnimations(Runnable action) {
-            final RecyclerView.ItemAnimator itemAnimator = mRecyclerView.getItemAnimator();
-            if (itemAnimator == null) {
-                action.run();
+            suspendSwipeItemAnimator();
+            action.run();
+        }
+
+        private void suspendSwipeItemAnimator() {
+            if (mSwipeSavedItemAnimator != null) {
                 return;
             }
-            final long addDuration = itemAnimator.getAddDuration();
-            final long removeDuration = itemAnimator.getRemoveDuration();
-            final long moveDuration = itemAnimator.getMoveDuration();
-            final long changeDuration = itemAnimator.getChangeDuration();
-            itemAnimator.setAddDuration(0);
-            itemAnimator.setRemoveDuration(0);
-            itemAnimator.setMoveDuration(0);
-            itemAnimator.setChangeDuration(0);
-            action.run();
+            final RecyclerView.ItemAnimator itemAnimator = mRecyclerView.getItemAnimator();
+            if (itemAnimator == null) {
+                return;
+            }
+            // 横向牌堆的补位完全由卡片目标动画驱动。删除期间直接卸下
+            // ItemAnimator，避免它同时执行渐隐、移动和回弹。
             itemAnimator.endAnimations();
-            mRecyclerView.post(
-                    () -> {
-                        itemAnimator.setAddDuration(addDuration);
-                        itemAnimator.setRemoveDuration(removeDuration);
-                        itemAnimator.setMoveDuration(moveDuration);
-                        itemAnimator.setChangeDuration(changeDuration);
-                    });
+            mSwipeSavedItemAnimator = itemAnimator;
+            mRecyclerView.setItemAnimator(null);
+            if (DEBUG_SWIPE_LOGGING) {
+                Log.i(
+                        TAG,
+                        "itemAnimator.suspend type="
+                                + itemAnimator.getClass().getSimpleName());
+            }
+            if (mSwipeItemAnimatorRestorePending) return;
+            mSwipeItemAnimatorRestorePending = true;
+            mRecyclerView.post(this::restoreSwipeItemAnimatorWhenIdle);
+        }
+
+        private void restoreSwipeItemAnimatorWhenIdle() {
+            if (!mSwipeItemAnimatorRestorePending) return;
+            if (!mSwipeDismissals.isEmpty()) return;
+            if (mSwipeFillAnimator != null) return;
+            RecyclerView.ItemAnimator itemAnimator = mSwipeSavedItemAnimator;
+            mSwipeSavedItemAnimator = null;
+            mSwipeItemAnimatorRestorePending = false;
+            if (itemAnimator == null) return;
+            itemAnimator.endAnimations();
+            mRecyclerView.setItemAnimator(itemAnimator);
+            if (DEBUG_SWIPE_LOGGING) {
+                Log.i(
+                        TAG,
+                        "itemAnimator.restore type="
+                                + itemAnimator.getClass().getSimpleName());
+            }
         }
 
         private void cancelSwipeUndoAnimation() {
@@ -1507,21 +1917,24 @@ public final class AliceTabStackHelper {
             mRecyclerView.removeCallbacks(mSnapRunnable);
             mRecyclerView.removeCallbacks(mSwipeClearRunnable);
             mSnapPending = false;
-            mSwipeCommitted = false;
+            if (mSwipeDismissals.isEmpty()) {
+                mSwipeCommitted = false;
+            }
             clearStaleSwipeStateForNewGesture();
             cancelEdgeMotion();
             cancelEdgeBounce();
             cancelSwipeUndoAnimation();
-            cancelSwipeReplacementAnimation();
             mDismissingPosition = RecyclerView.NO_POSITION;
             mSwipeReplacementActive = false;
-            mSwipeReplacementFraction = 0f;
+            mSwipeVirtualTargetActive = false;
             mSwipeFillFrozen = false;
             cancelHubTapAnimation();
         }
 
         private void clearStaleSwipeStateForNewGesture() {
-            if (mSwipeCommitted && mSwipeReplacementAnimator != null) return;
+            // 松手后到 onSwiped 之间 completion 还可能为空，committed 同样必须保留。
+            if (mSwipeCommitted || !mSwipeDismissals.isEmpty()) return;
+            logManagerState("gesture.clearStale");
             final boolean hadSwipeState =
                     mSwipeCommitted
                             || mSwipePushActive
@@ -1529,15 +1942,14 @@ public final class AliceTabStackHelper {
                             || mDismissingPosition != RecyclerView.NO_POSITION
                             || mSwipeFillPending
                             || mSwipeFillFrozen;
-            cancelSwipeReplacementAnimation();
             mSwipeCommitted = false;
             mSwipePushAnchor = RecyclerView.NO_POSITION;
             mSwipePushProgress = 0f;
             mSwipePushActive = false;
             mDismissingPosition = RecyclerView.NO_POSITION;
             mSwipeReplacementActive = false;
-            mSwipeReplacementFraction = 0f;
-            mSwipeFillPending = false;
+            mSwipeVirtualTargetActive = false;
+            mSwipeFillPending = mSwipeFillAnimator != null;
             mSwipeFillFrozen = false;
             if (hadSwipeState) mRecyclerView.requestLayout();
         }
@@ -1551,6 +1963,7 @@ public final class AliceTabStackHelper {
             cancelEdgeMotion();
             cancelEdgeBounce();
             cancelSwipeUndoAnimation();
+            cancelSwipeFillAnimations();
 
             ValueAnimator tapAnimator = mTapAnimator;
             mTapAnimator = null;
@@ -1572,8 +1985,8 @@ public final class AliceTabStackHelper {
             mSwipeCommitted = false;
             mDismissingPosition = RecyclerView.NO_POSITION;
             mSwipeReplacementActive = false;
-            mSwipeReplacementFraction = 0f;
-            mSwipeFillPending = false;
+            mSwipeVirtualTargetActive = false;
+            mSwipeDismissals.clear();
             mSwipeFillFrozen = false;
             mUserInteractionActive = false;
             mHasPredictedSnapProgress = false;
@@ -1841,8 +2254,6 @@ public final class AliceTabStackHelper {
                     || action == android.view.MotionEvent.ACTION_CANCEL) {
                 mUserInteractionActive = false;
                 mEdgeDragOverscrollAllowed = false;
-                mLastMoveTime = event.getEventTime();
-                mLastMoveY = event.getY();
                 if (mTouchVelocityTracker != null) {
                     mTouchVelocityTracker.addMovement(event);
                 }
@@ -1899,6 +2310,7 @@ public final class AliceTabStackHelper {
                     && -dy >= dx * 0.75f) {
                 mDiagonalSwipeCandidate = true;
                 mDiagonalDirectionBypassPending = true;
+                mSwipeFillFrozen = false;
             }
             return false;
         }
@@ -2023,6 +2435,10 @@ public final class AliceTabStackHelper {
         }
 
         void cancelEnterAnimation() {
+            cancelEnterAnimation(/* requestLayout= */ true);
+        }
+
+        private void cancelEnterAnimation(boolean requestLayout) {
             org.chromium.chrome.browser.hub.HubAnimationConstants
                     .setAliceHubEnterAnimationStarter(() -> {});
             removeEnterAnimationPreDrawListener();
@@ -2034,39 +2450,164 @@ public final class AliceTabStackHelper {
             mEnterFocusPosition = RecyclerView.NO_POSITION;
             if (hadEnterAnimation) {
                 mTapAnimatingViews.clear();
-                mRecyclerView.requestLayout();
+                if (requestLayout) {
+                    mRecyclerView.requestLayout();
+                } else {
+                    resetVisibleChildTransforms();
+                }
             }
         }
 
         void setSwipePush(int anchorPosition, float pushProgress, boolean active) {
             if (mSwipeFillFrozen) return;
-            if (mSwipeCommitted) return;
-            final boolean allowPush =
-                    active
-                            && anchorPosition != RecyclerView.NO_POSITION
-                            && anchorPosition <= Math.round(mProgress);
-            final int pushAnchor =
-                    allowPush ? anchorPosition : RecyclerView.NO_POSITION;
             final float pushAmount =
-                    allowPush ? Math.max(0f, Math.min(1f, pushProgress)) : 0f;
-            if (mSwipePushAnchor == pushAnchor
-                    && Math.abs(mSwipePushProgress - pushAmount) < 0.001f
-                    && mSwipePushActive == allowPush) {
+                    Math.max(0f, Math.min(1f, pushProgress));
+            if (mSwipeCommitted) {
+                if (active && anchorPosition != RecyclerView.NO_POSITION) {
+                    addSwipeDismissalDuringFill(anchorPosition, pushAmount);
+                } else {
+                    cancelSwipeDismissalCandidate(
+                            anchorPosition != RecyclerView.NO_POSITION
+                                    ? anchorPosition
+                                    : mDismissingPosition);
+                }
                 return;
             }
-            mSwipePushAnchor = pushAnchor;
-            mSwipePushProgress = pushAmount;
-            mSwipePushActive = allowPush;
+            final boolean activeAnchorEligible =
+                    mSwipeReplacementActive
+                            ? anchorPosition == mDismissingPosition
+                            : anchorPosition <= Math.round(mProgress);
+            if (active
+                    && anchorPosition != RecyclerView.NO_POSITION
+                    && activeAnchorEligible) {
+                updateSwipePreview(anchorPosition, pushAmount);
+                return;
+            }
+            if (mSwipeVirtualTargetActive && mSwipeFillAnimator == null) {
+                cancelSwipePreview();
+            } else if (!mSwipeVirtualTargetActive) {
+                mSwipePushAnchor = RecyclerView.NO_POSITION;
+                mSwipePushProgress = 0f;
+                mSwipePushActive = false;
+                mRecyclerView.requestLayout();
+            }
+        }
+
+        private void updateSwipePreview(int anchorPosition, float progress) {
+            if (!mSwipeReplacementActive) {
+                if (!prepareSwipeReplacement(anchorPosition, progress)) return;
+                captureSwipeFillStartDistances();
+                mSwipeVirtualTargetActive = true;
+                mProgress = mSwipeReplacementTargetProgress;
+                mSwipeFillTargetLayoutApplied = false;
+            }
+            if (anchorPosition != mDismissingPosition) return;
+            mSwipeFillProgress = progress;
+            mSwipeFillPending = progress > 0f;
+            mRecyclerView.requestLayout();
+        }
+
+        private void addSwipeDismissalDuringFill(int anchorPosition, float progress) {
+            AliceSwipeDismissal existing = findSwipeDismissal(anchorPosition);
+            if (existing != null) {
+                mSwipeFillProgress = progress;
+                mSwipeFillTargetLayoutApplied = false;
+                mRecyclerView.requestLayout();
+                return;
+            }
+            ValueAnimator runningAnimator = mSwipeFillAnimator;
+            mSwipeFillAnimator = null;
+            if (runningAnimator != null) runningAnimator.cancel();
+            captureSwipeFillStartDistances();
+            AliceSwipeDismissal candidate = new AliceSwipeDismissal(anchorPosition);
+            mSwipeDismissals.add(candidate);
+            mDismissingPosition = anchorPosition;
+            if (anchorPosition <= Math.round(mSwipeReplacementTargetProgress)) {
+                candidate.targetShifted = true;
+                mSwipeReplacementTargetProgress =
+                        clampProgress(
+                                mSwipeReplacementTargetProgress - 1f,
+                                getCurrentAdapterItemCount());
+            }
+            mProgress = mSwipeReplacementTargetProgress;
+            mSwipeFillProgress = progress;
+            mSwipeFillTargetLayoutApplied = false;
+            mSwipeFillPending = true;
+            mRecyclerView.requestLayout();
+        }
+
+        private void cancelSwipeDismissalCandidate(int position) {
+            AliceSwipeDismissal candidate = findSwipeDismissal(position);
+            if (candidate == null || candidate.committed) return;
+            captureSwipeFillStartDistances();
+            mSwipeDismissals.remove(candidate);
+            if (candidate.targetShifted) {
+                mSwipeReplacementTargetProgress =
+                        clampProgress(
+                                mSwipeReplacementTargetProgress + 1f,
+                                getCurrentAdapterItemCount());
+            }
+            mSwipeFillProgress = 0f;
+            mSwipeFillTargetLayoutApplied = false;
+            mProgress = mSwipeReplacementTargetProgress;
+
+            AliceSwipeDismissal committed = findLastCommittedSwipeDismissal();
+            if (committed == null) {
+                mSwipeDismissals.clear();
+                mSwipeCommitted = false;
+                mSwipeReplacementActive = false;
+                mSwipeVirtualTargetActive = false;
+                mDismissingPosition = RecyclerView.NO_POSITION;
+                mSwipeFillStartDistances.clear();
+                mSwipeFillPending = false;
+                mProgress =
+                        clampProgress(
+                                mSwipeReplacementStartProgress,
+                                getCurrentAdapterItemCount());
+                mRecyclerView.requestLayout();
+                return;
+            }
+
+            mDismissingPosition = committed.position;
+            mSwipeFillPending = true;
+            mRecyclerView.requestLayout();
+            if (mSwipeFillAnimator == null) {
+                beginSwipeReplacementFill(committed.position);
+            }
+        }
+
+        private void cancelSwipePreview() {
+            mSwipeVirtualTargetActive = false;
+            mSwipeReplacementActive = false;
+            mDismissingPosition = RecyclerView.NO_POSITION;
+            mSwipeDismissals.clear();
+            mProgress =
+                    clampProgress(
+                            mSwipeReplacementStartProgress,
+                            getCurrentAdapterItemCount());
+            mSwipeFillStartDistances.clear();
+            mSwipeFillProgress = 0f;
+            mSwipeFillTargetLayoutApplied = false;
+            mSwipeFillPending = false;
+            mSwipePushAnchor = RecyclerView.NO_POSITION;
+            mSwipePushProgress = 0f;
+            mSwipePushActive = false;
             mRecyclerView.requestLayout();
         }
 
         void clearSwipePushUnlessCommitted() {
             mRecyclerView.removeCallbacks(mSwipeClearRunnable);
             if (!mSwipeCommitted) {
-                setSwipePush(RecyclerView.NO_POSITION, 0f, false);
+                if (mSwipeVirtualTargetActive) {
+                    cancelSwipePreview();
+                } else {
+                    setSwipePush(RecyclerView.NO_POSITION, 0f, false);
+                }
                 mDiagonalSwipeCandidate = false;
                 mDiagonalDirectionBypassPending = false;
                 snapToNearestCard();
+            } else {
+                cancelSwipeDismissalCandidate(mDismissingPosition);
             }
         }
 
@@ -2288,6 +2829,10 @@ public final class AliceTabStackHelper {
         }
 
         void cancelHubTapAnimation() {
+            cancelHubTapAnimation(/* requestLayout= */ true);
+        }
+
+        private void cancelHubTapAnimation(boolean requestLayout) {
             mRecyclerView.removeCallbacks(mTapResetRunnable);
             org.chromium.chrome.browser.hub.HubAnimationConstants
                     .setAliceHubTapAnimationStarter(() -> {});
@@ -2295,7 +2840,7 @@ public final class AliceTabStackHelper {
             mTapAnimator = null;
             if (tapAnimator != null) tapAnimator.cancel();
 
-            cancelEnterAnimation();
+            cancelEnterAnimation(requestLayout);
             for (View child : mTapAnimatingViews.keySet()) {
                 if (child != null) {
                     child.animate().cancel();
@@ -2309,7 +2854,21 @@ public final class AliceTabStackHelper {
                 mSavedItemAnimator = null;
             }
             mRecyclerView.suppressLayout(false);
-            mRecyclerView.requestLayout();
+            if (requestLayout) {
+                mRecyclerView.requestLayout();
+            } else {
+                resetVisibleChildTransforms();
+            }
+        }
+
+        private void resetVisibleChildTransforms() {
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child == null) continue;
+                int position = mRecyclerView.getChildAdapterPosition(child);
+                if (position == RecyclerView.NO_POSITION) continue;
+                applyLayoutChildTransform(child, getEffectiveDistance(position));
+            }
         }
 
         boolean isTapAnimating(View child) {
@@ -2323,16 +2882,26 @@ public final class AliceTabStackHelper {
                     && mSwipeUndoRestoredPosition == RecyclerView.NO_POSITION) {
                 return position - mProgress;
             }
-            if (mSwipeReplacementActive && position == mDismissingPosition) {
-                return position - mSwipeReplacementStartProgress;
+            if (mSwipeVirtualTargetActive) {
+                Float startDistance = mSwipeFillStartDistances.get(position);
+                if (isSwipeDismissed(position)) {
+                    // 已进入补位事务、但尚未真实删除的卡片保持捕获时的可见槽位；
+                    // 后续删除只重排幸存卡，不能把它们拽回首次事务的起点。
+                    return startDistance != null
+                            ? startDistance
+                            : position - mSwipeReplacementStartProgress;
+                }
+                final int positionAfterRemoval =
+                        position - getSwipeDismissedCountBelow(position);
+                final float targetDistance =
+                        positionAfterRemoval - mSwipeReplacementTargetProgress;
+                if (startDistance == null) {
+                    startDistance = position - mSwipeReplacementStartProgress;
+                }
+                return startDistance
+                        + (targetDistance - startDistance) * mSwipeFillProgress;
             }
-            float distance =
-                    mDismissingPosition != RecyclerView.NO_POSITION
-                                    && position > mDismissingPosition
-                            ? position
-                                    - mProgress
-                                    - mSwipeReplacementFraction
-                            : position - mProgress;
+            float distance = position - mProgress;
             if (mSwipePushActive
                     && mSwipePushAnchor != RecyclerView.NO_POSITION
                     && position < mSwipePushAnchor) {
@@ -2494,8 +3063,7 @@ public final class AliceTabStackHelper {
             }
         }
 
-        @Override
-        public void scrollToPositionWithOffset(int position, int offset) {
+        void scrollToPositionWithOffset(int position, int offset) {
             mPendingScroll = true;
             mPendingPosition = position;
             requestLayout();
@@ -2503,9 +3071,22 @@ public final class AliceTabStackHelper {
 
         @Override
         public void prepareForDrop(View view, View target, int x, int y) {
-            if (!mStackDragActive) {
-                super.prepareForDrop(view, target, x, y);
-            }
+            if (mStackDragActive) return;
+            final int targetPosition = getPosition(target);
+            final int itemCount = getCurrentAdapterItemCount();
+            if (targetPosition == RecyclerView.NO_POSITION || itemCount == 0) return;
+            final int cardWidthPx = getLayoutCardWidthPx();
+            final int cardHeightPx = getLayoutCardHeightPx();
+            final int targetLeft =
+                    getCardLeftPx(targetPosition, cardWidthPx, itemCount);
+            final int fromLeft = view.getLeft();
+            layoutDecoratedWithMargins(
+                    view,
+                    targetLeft,
+                    target.getTop(),
+                    targetLeft + cardWidthPx,
+                    target.getTop() + cardHeightPx);
+            view.setTranslationX(fromLeft - targetLeft);
         }
 
         @Override
@@ -2521,6 +3102,7 @@ public final class AliceTabStackHelper {
             if (itemCount == 0) return;
             final boolean hasRelativeOffset = mSwipeUndoOffsetValid;
             final float relativeOffset = mSwipeUndoRelativeOffset;
+            resetSwipeStateForUndo();
             cancelSwipeUndoAnimation();
             final float restoreProgress =
                     hasRelativeOffset ? position - relativeOffset : position;
@@ -2570,6 +3152,31 @@ public final class AliceTabStackHelper {
             animator.start();
         }
 
+        private void resetSwipeStateForUndo() {
+            mRecyclerView.removeCallbacks(mSnapRunnable);
+            mRecyclerView.removeCallbacks(mSwipeClearRunnable);
+            ValueAnimator fillAnimator = mSwipeFillAnimator;
+            mSwipeFillAnimator = null;
+            if (fillAnimator != null) fillAnimator.cancel();
+            mSwipeDismissals.clear();
+            mSwipeFillStartDistances.clear();
+            mSwipeFillProgress = 0f;
+            mSwipeFillTargetLayoutApplied = false;
+            mSwipeFillPending = false;
+            mSwipeFillFrozen = false;
+            mSwipeCommitted = false;
+            mSwipeReplacementActive = false;
+            mSwipeVirtualTargetActive = false;
+            mDismissingPosition = RecyclerView.NO_POSITION;
+            mSwipePushAnchor = RecyclerView.NO_POSITION;
+            mSwipePushProgress = 0f;
+            mSwipePushActive = false;
+            mDiagonalSwipeCandidate = false;
+            mDiagonalDirectionBypassPending = false;
+            mUserInteractionActive = false;
+            restoreSwipeItemAnimatorWhenIdle();
+        }
+
         void resetToLastCard() {
             final int itemCount =
                     mRecyclerView.getAdapter() == null
@@ -2585,16 +3192,24 @@ public final class AliceTabStackHelper {
                             ? 0
                             : mRecyclerView.getAdapter().getItemCount();
             if (itemCount == 0) return;
+            final int targetPosition = Math.max(0, Math.min(itemCount - 1, position));
+            final boolean hadTransientMotion =
+                    mSwipeReplacementActive
+                            || mSwipeVirtualTargetActive
+                            || mSwipePushActive
+                            || mSwipeFillAnimator != null
+                            || mEdgeMotionAnimator != null
+                            || mEdgeBounceAnimator != null;
             cancelEdgeMotion();
             cancelEdgeBounce();
             mHasPredictedSnapProgress = false;
             mEdgeBounceRequested = false;
             mEdgeDragOverscrollAllowed = false;
             mPredictiveSnapRequested = false;
-            mSwipeFillPending = false;
+            cancelSwipeFillAnimations();
             mSwipeFillFrozen = false;
             mSwipeReplacementActive = false;
-            mSwipeReplacementFraction = 0f;
+            mSwipeVirtualTargetActive = false;
             mDismissingPosition = RecyclerView.NO_POSITION;
             mSwipeCommitted = false;
             mSwipePushAnchor = RecyclerView.NO_POSITION;
@@ -2602,15 +3217,34 @@ public final class AliceTabStackHelper {
             mSwipePushActive = false;
             // 上一次卡片的延迟 reset 不能取消新一轮进入动画。
             mRecyclerView.removeCallbacks(mTapResetRunnable);
-            if (mTapFocusPosition != RecyclerView.NO_POSITION || mTapAnimator != null) {
-                cancelHubTapAnimation();
+            if (mTapFocusPosition != RecyclerView.NO_POSITION
+                    || mTapAnimator != null
+                    || mEnterFocusPosition != RecyclerView.NO_POSITION
+                    || mEnterAnimationPreDrawRegistered) {
+                cancelHubTapAnimation(/* requestLayout= */ false);
             }
-            mPendingScroll = true;
-            mPendingPosition = Math.max(0, Math.min(itemCount - 1, position));
-            mEnterFocusPosition = mPendingPosition;
+            final @Nullable View targetView = findViewByPosition(targetPosition);
+            final boolean alreadySettled =
+                    !hadTransientMotion
+                            && mDidInitialLayout
+                            && Math.abs(mProgress - targetPosition) < 0.001f
+                            && targetView != null
+                            && Math.abs(
+                                            targetView.getLeft()
+                                                    - getCardLeftPx(
+                                                            targetPosition,
+                                                            getLayoutCardWidthPx(),
+                                                            itemCount))
+                                    <= 1
+                            && Math.abs(targetView.getTranslationX()) < 0.5f
+                            && !mRecyclerView.isLayoutRequested();
+            mPendingScroll = !alreadySettled;
+            mPendingPosition =
+                    alreadySettled ? RecyclerView.NO_POSITION : targetPosition;
+            mEnterFocusPosition = targetPosition;
             org.chromium.chrome.browser.hub.HubAnimationConstants
                     .setAliceHubEnterAnimationStarter(this::startEnterAnimationNow);
-            mRecyclerView.requestLayout();
+            if (!alreadySettled) mRecyclerView.requestLayout();
         }
 
         @Override
@@ -2627,7 +3261,6 @@ public final class AliceTabStackHelper {
             return null;
         }
 
-        @Override
         public int findFirstVisibleItemPosition() {
             int first = RecyclerView.NO_POSITION;
             final int visibleStart = getPaddingLeft();
@@ -2640,7 +3273,6 @@ public final class AliceTabStackHelper {
             return first;
         }
 
-        @Override
         public int findLastVisibleItemPosition() {
             int last = RecyclerView.NO_POSITION;
             final int visibleEnd = getWidth() - getPaddingRight();
@@ -2653,7 +3285,6 @@ public final class AliceTabStackHelper {
             return last;
         }
 
-        @Override
         public int findFirstCompletelyVisibleItemPosition() {
             int first = RecyclerView.NO_POSITION;
             final int visibleStart = getPaddingLeft();
@@ -2671,7 +3302,6 @@ public final class AliceTabStackHelper {
             return first;
         }
 
-        @Override
         public int findLastCompletelyVisibleItemPosition() {
             int last = RecyclerView.NO_POSITION;
             final int visibleStart = getPaddingLeft();
@@ -2731,54 +3361,57 @@ public final class AliceTabStackHelper {
                 int itemCount,
                 int cardWidthPx,
                 int cardHeightPx) {
-            final int overscanPx = Math.round(cardWidthPx * 0.25f);
-            final int visibleStart = getPaddingLeft() - overscanPx;
-            final int visibleEnd = getWidth() - getPaddingRight() + overscanPx;
-
+            final float layoutAnchorProgress =
+                    mSwipeVirtualTargetActive
+                            ? mSwipeReplacementStartProgress
+                            : mProgress;
             final int anchor =
-                    Math.max(0, Math.min(itemCount - 1, Math.round(mProgress)));
-            int firstVisible = anchor;
-            while (firstVisible > 0
-                    && firstVisible > anchor - MAX_ATTACHED_LEFT_CARDS
-                    && isPositionVisible(
-                            firstVisible - 1,
-                            cardWidthPx,
-                            itemCount,
-                            visibleStart,
-                            visibleEnd)) {
-                firstVisible--;
-            }
-            int lastVisible = anchor;
-            while (lastVisible < itemCount - 1
-                    && lastVisible < anchor + MAX_ATTACHED_RIGHT_CARDS
-                    && isPositionVisible(
-                            lastVisible + 1,
-                            cardWidthPx,
-                            itemCount,
-                            visibleStart,
-                            visibleEnd)) {
-                lastVisible++;
-            }
+                    Math.max(
+                            0,
+                            Math.min(itemCount - 1, Math.round(layoutAnchorProgress)));
+            int firstVisible = Math.max(0, anchor - MAX_ATTACHED_LEFT_CARDS);
+            int lastVisible = Math.min(itemCount - 1, anchor + MAX_ATTACHED_RIGHT_CARDS);
 
             for (int i = getChildCount() - 1; i >= 0; i--) {
                 View child = getChildAt(i);
                 if (child == null) continue;
                 final int position = getPosition(child);
-                if (position == RecyclerView.NO_POSITION) {
+                final int adapterPosition =
+                        mRecyclerView.getChildAdapterPosition(child);
+                if (position == RecyclerView.NO_POSITION
+                        || (!mSwipeVirtualTargetActive
+                                && !mSwipeReplacementCompletionInProgress
+                                && adapterPosition == RecyclerView.NO_POSITION)) {
+                    if (DEBUG_SWIPE_LOGGING) {
+                        Log.i(
+                                TAG,
+                                "view.recycle reason=noPosition child="
+                                        + child.hashCode()
+                                        + " layoutPos="
+                                        + position
+                                        + " adapterPos="
+                                        + adapterPosition
+                                        + " x="
+                                        + child.getX());
+                    }
+                    cancelSwipeFillAnimation(child);
                     sStackCards.remove(child);
                     removeAndRecycleViewAt(i, recycler);
                     continue;
                 }
-                if (position == mDismissingPosition && mSwipeCommitted) {
-                    sStackCards.remove(child);
-                    removeAndRecycleViewAt(i, recycler);
-                    continue;
-                }
-                final int left = getCardLeftPx(position, cardWidthPx, itemCount);
-                if (position < firstVisible
-                        || position > lastVisible
-                        || left + cardWidthPx < visibleStart
-                        || left > visibleEnd) {
+                if (position < firstVisible || position > lastVisible) {
+                    final int left = getCardLeftPx(position, cardWidthPx, itemCount);
+                    if (DEBUG_SWIPE_LOGGING) {
+                        Log.i(
+                                TAG,
+                                "view.recycle reason=offscreen pos="
+                                        + position
+                                        + " targetLeft="
+                                        + left
+                                        + " child="
+                                        + child.hashCode());
+                    }
+                    cancelSwipeFillAnimation(child);
                     sStackCards.remove(child);
                     removeAndRecycleViewAt(i, recycler);
                 }
@@ -2787,7 +3420,7 @@ public final class AliceTabStackHelper {
             final int top = mCachedTopPx;
 
             for (int position = firstVisible; position <= lastVisible; position++) {
-                if (position == mDismissingPosition && mSwipeCommitted) continue;
+                if (mSwipeVirtualTargetActive && isSwipeDismissed(position)) continue;
                 final float effectiveDistance = getEffectiveDistance(position);
                 final int left =
                         getCardLeftPx(position, effectiveDistance, cardWidthPx, itemCount);
@@ -2803,6 +3436,18 @@ public final class AliceTabStackHelper {
                         }
                     }
                     addView(child, insertionIndex);
+                    if (DEBUG_SWIPE_LOGGING) {
+                        Log.i(
+                                TAG,
+                                "view.attach pos="
+                                        + position
+                                        + " index="
+                                        + insertionIndex
+                                        + " child="
+                                        + child.hashCode()
+                                        + " x="
+                                        + child.getX());
+                    }
                 }
                 final boolean needsMeasure =
                         child.getWidth() != cardWidthPx
@@ -2835,16 +3480,6 @@ public final class AliceTabStackHelper {
                 applyReorderAvoidanceTranslation(child, left);
                 applySwipeUndoDropTranslation(child, position);
             }
-        }
-
-        private boolean isPositionVisible(
-                int position,
-                int cardWidthPx,
-                int itemCount,
-                int visibleStart,
-                int visibleEnd) {
-            final int left = getCardLeftPx(position, cardWidthPx, itemCount);
-            return left + cardWidthPx >= visibleStart && left <= visibleEnd;
         }
 
         private int getCardLeftPx(int position, int cardWidthPx, int itemCount) {
@@ -2881,12 +3516,18 @@ public final class AliceTabStackHelper {
                     : distance;
         }
 
-        private void applyLayoutChildTransform(View child, float distance) {
+        private float getLayoutScale(float distance) {
             final float normalScale = getScaleForDistance(distance);
-            final float scale =
-                    normalScale
-                            + (REORDER_SCALE - normalScale)
-                                    * mReorderExpansionProgress;
+            return normalScale
+                    + (REORDER_SCALE - normalScale) * mReorderExpansionProgress;
+        }
+
+        private void cancelSwipeFillAnimation(View child) {
+            child.animate().cancel();
+        }
+
+        private void applyLayoutChildTransform(View child, float distance) {
+            final float scale = getLayoutScale(distance);
             final float pivotX = child.getWidth() / 2f;
             final float pivotY = child.getHeight() / 2f;
             if (child.getPivotX() != pivotX) child.setPivotX(pivotX);
@@ -3301,6 +3942,9 @@ sed -i '/^    private @Nullable OnLayoutChangeListener mListLayoutListener;$/a\
 \
     /** 同一帧只调度一次可见卡片缩略图补装。 */\
     private boolean mAliceVisibleThumbnailRestoreScheduled;\
+\
+    /** 横向卡片尺寸更新已经排到本次布局结束之后。 */\
+    private boolean mAliceCardLayoutUpdateScheduled;\
     // Alice patch end 0036\
 ' "$path1"
 
@@ -3383,6 +4027,18 @@ sed -i '/^    private void updateGridCardLayout(int viewWidth) {$/i\
      * 竖直方向的位置由 AliceTabStackHelper 的 ItemDecoration 居中。\
      */\
     private void updateAliceStackCardLayout(int viewWidth) {\
+        if (mRecyclerView.isInLayout()) {\
+            if (mAliceCardLayoutUpdateScheduled) return;\
+            mAliceCardLayoutUpdateScheduled = true;\
+            AliceTabStackHelper.postDeferred(\
+                    () -> {\
+                        mAliceCardLayoutUpdateScheduled = false;\
+                        if (AliceTabStackHelper.isStackLayout(mRecyclerView)) {\
+                            updateAliceStackCardLayout(mRecyclerView.getWidth());\
+                        }\
+                    });\
+            return;\
+        }\
         if (mRecyclerView.getWidth() <= 0 || mRecyclerView.getHeight() <= 0) return;\
         final int cardHeightPx =\
                 AliceTabStackHelper.getCardHeightPx(\
@@ -3466,8 +4122,10 @@ sed -i '/^    private final @Nullable Runnable mOnDragStateChangedListener;$/a\
     private static final float ALICE_STACK_SWIPE_CANCEL_SPEED_PX_PER_MS = 2.4f;\
     private static final float ALICE_REORDER_AUTO_SCROLL_STEP_DP = 3.5f;\
     private static final float ALICE_REORDER_AUTO_SCROLL_EDGE_STEP_DP = 15f;\
+    private static final boolean ALICE_DEBUG_SWIPE_LOGGING = false;\
     private int mAliceSwipePosition = RecyclerView.NO_POSITION;\
     private int mAliceRecoverAnimationType = ItemTouchHelper.ANIMATION_TYPE_SWIPE_CANCEL;\
+    private boolean mAliceSwipeRecoveryStarted;\
     private int mAliceDragPosition = RecyclerView.NO_POSITION;\
     // Alice patch end 0036\
 ' "$path2"
@@ -3492,6 +4150,18 @@ sed -i '/^        RecordUserAction.record("TabGrid.Drag.Reordered." + mComponent
 ' "$path2"
 
 sed -i '/^    public void onSelectedChanged(/,/^    }$/ s|^        @Nullable RecyclerView recyclerView = mRecyclerViewSupplier.get();$|&\n        // Alice patch start 0036\n        final boolean aliceSwipeSelected =\n                actionState == ItemTouchHelper.ACTION_STATE_SWIPE\n                        \&\& viewHolder != null\n                        \&\& AliceTabStackHelper.isStackLayout(recyclerView);\n        if (AliceTabStackHelper.isStackLayout(recyclerView)) {\n            if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) {\n                assumeNonNull(viewHolder);\n                mAliceDragPosition = viewHolder.getBindingAdapterPosition();\n                mHoveredTabIndex = TabModel.INVALID_TAB_INDEX;\n                mPreviousArchivedMessageCardIndex = TabModel.INVALID_TAB_INDEX;\n                mUnGroupTabIndex = TabModel.INVALID_TAB_INDEX;\n                AliceTabStackHelper.setStackDragActive(\n                        recyclerView, true, viewHolder.itemView);\n            } else if (actionState == ItemTouchHelper.ACTION_STATE_IDLE) {\n                AliceTabStackHelper.setStackDragTarget(\n                        recyclerView, mAliceDragPosition);\n                AliceTabStackHelper.setStackDragActive(\n                        recyclerView, false, null);\n                mAliceDragPosition = RecyclerView.NO_POSITION;\n            }\n        }\n        if (aliceSwipeSelected) {\n            assumeNonNull(viewHolder);\n            mAliceSwipePosition = viewHolder.getBindingAdapterPosition();\n        }\n        // Alice patch end 0036|' "$path2"
+
+sed -i '/^            mAliceSwipePosition = viewHolder.getBindingAdapterPosition();$/a\
+            // Alice patch start 0036\
+            mAliceSwipeRecoveryStarted = false;\
+            if (ALICE_DEBUG_SWIPE_LOGGING) {\
+                org.chromium.base.Log.i(\
+                        "AliceStack",\
+                        "touch.selected pos=" + mAliceSwipePosition\
+                                + " actionState=" + actionState);\
+            }\
+            // Alice patch end 0036\
+' "$path2"
 
 sed -i '/^    public int getMovementFlags(RecyclerView recyclerView, RecyclerView.ViewHolder viewHolder) {$/a\
         // Alice patch start 0036\
@@ -3548,6 +4218,7 @@ sed -i '/^    public float getSwipeThreshold(RecyclerView.ViewHolder viewHolder)
         // Alice patch start 0036\
         if (AliceTabStackHelper.isStackLayout(recyclerView)) {\
             mAliceRecoverAnimationType = animationType;\
+            mAliceSwipeRecoveryStarted = true;\
             final float distance =\
                     (float) Math.hypot(animateDx, animateDy);\
             final float speedPxPerMs =\
@@ -3674,6 +4345,9 @@ sed -i 's|^        if (mTabGridItemLongPressOrchestrator != null && viewHolder !
 
 sed -i '/^        super.onChildDraw(c, recyclerView, viewHolder, dX, dY, actionState, isCurrentlyActive);$/i\
         // Alice patch start 0036\
+        final float aliceSwipeFillTranslationX =\
+                AliceTabStackHelper.getSwipeFillTranslationX(\
+                        recyclerView, viewHolder.itemView);\
         // 斜上滑按关闭处理时，不允许横向分量拖动卡片。\
         if (actionState == ItemTouchHelper.ACTION_STATE_SWIPE\
                 \&\& AliceTabStackHelper.isDiagonalUpSwipeCandidate(recyclerView)) {\
@@ -3687,6 +4361,10 @@ sed -i '/^        super.onChildDraw(c, recyclerView, viewHolder, dX, dY, actionS
         // 横向牌堆中禁止 ItemTouchHelper 提升被拖卡片层级。\
         if (actionState == ItemTouchHelper.ACTION_STATE_SWIPE\
                 \&\& AliceTabStackHelper.isStackLayout(recyclerView)) {\
+            AliceTabStackHelper.restoreSwipeFillTranslationX(\
+                    recyclerView,\
+                    viewHolder.itemView,\
+                    aliceSwipeFillTranslationX);\
             viewHolder.itemView.setTranslationZ(0f);\
             viewHolder.itemView.setElevation(0f);\
             // 回收动画继续驱动挤压视觉，但不能覆盖最后一次真实上滑距离。\
@@ -3705,11 +4383,15 @@ sed -i '/^        super.onChildDraw(c, recyclerView, viewHolder, dX, dY, actionS
                             .ALICE_STACK_INTERPOLATOR\
                             .getInterpolation(Math.min(1f, aliceCloseProgress));\
             if (!isCurrentlyActive\
+                    \&\& mAliceSwipeRecoveryStarted\
                     \&\& mAliceRecoverAnimationType\
                             == ItemTouchHelper.ANIMATION_TYPE_SWIPE_SUCCESS) {\
                 AliceTabStackHelper.updateSwipeReplacement(\
                         recyclerView, aliceAnchorPosition, alicePushProgress);\
-            } else {\
+            } else if (isCurrentlyActive\
+                    || (mAliceSwipeRecoveryStarted\
+                            \&\& mAliceRecoverAnimationType\
+                                    == ItemTouchHelper.ANIMATION_TYPE_SWIPE_CANCEL)) {\
                 AliceTabStackHelper.updateSwipePush(\
                         recyclerView,\
                         aliceAnchorPosition,\
@@ -3720,21 +4402,46 @@ sed -i '/^        super.onChildDraw(c, recyclerView, viewHolder, dX, dY, actionS
         // Alice patch end 0036\
 ' "$path2"
 
+sed -i '/^            if (aliceAnchorPosition == RecyclerView.NO_POSITION) return;$/a\
+            // Alice patch start 0036\
+            if (ALICE_DEBUG_SWIPE_LOGGING) {\
+                org.chromium.base.Log.i(\
+                        "AliceStack",\
+                        "touch.draw anchor=" + aliceAnchorPosition\
+                                + " active=" + isCurrentlyActive\
+                                + " recoverType=" + mAliceRecoverAnimationType\
+                                + " dX=" + dX + " dY=" + dY\
+                                + " fillTx=" + aliceSwipeFillTranslationX);\
+            }\
+            // Alice patch end 0036\
+' "$path2"
+
 sed -i '/^    public void onSwiped(RecyclerView.ViewHolder viewHolder, int i) {$/,/^    }$/c\
     // Alice patch start 0036\
     public void onSwiped(RecyclerView.ViewHolder viewHolder, int i) {\
         final int aliceClosePosition =\
-                mAliceSwipePosition != RecyclerView.NO_POSITION\
-                        ? mAliceSwipePosition\
-                        : viewHolder.getBindingAdapterPosition();\
+                viewHolder.getBindingAdapterPosition() != RecyclerView.NO_POSITION\
+                        ? viewHolder.getBindingAdapterPosition()\
+                        : mAliceSwipePosition;\
         mTabSwipeHandler.onSwipedWithReplacement(\
                 viewHolder, mRecyclerViewSupplier.get(), aliceClosePosition);\
         mAliceSwipePosition = RecyclerView.NO_POSITION;\
+        mAliceSwipeRecoveryStarted = false;\
         mActionAttempted = true;\
     }\
     // Alice patch end 0036' "$path2"
 
-# 上游把关闭动作移到了 TabSwipeHandler；横向样式在替换动画结束后再提交关闭。
+sed -i '/^        mTabSwipeHandler.onSwipedWithReplacement($/i\
+        // Alice patch start 0036\
+        if (ALICE_DEBUG_SWIPE_LOGGING) {\
+            org.chromium.base.Log.i(\
+                    "AliceStack",\
+                    "touch.onSwiped pos=" + aliceClosePosition + " direction=" + i);\
+        }\
+        // Alice patch end 0036\
+' "$path2"
+
+# 上游把关闭动作移到了 TabSwipeHandler；横向样式提交模型删除后由卡片自行重定向补位。
 sed -i '/^    \/\*\* Resets threshold haptic tracking\./i\
     // Alice patch start 0036\
     public void onSwipedWithReplacement(\
@@ -3772,6 +4479,12 @@ sed -i '/^    \/\*\* Resets threshold haptic tracking\./i\
 sed -i '/^        super.clearView(recyclerView, viewHolder);$/a\
         // Alice patch start 0036\
         AliceTabStackHelper.onSwipeCleared(recyclerView);\
+        mAliceSwipeRecoveryStarted = false;\
+        if (ALICE_DEBUG_SWIPE_LOGGING) {\
+            org.chromium.base.Log.i(\
+                    "AliceStack",\
+                    "touch.clearView pos=" + viewHolder.getBindingAdapterPosition());\
+        }\
         // Alice patch end 0036\
 ' "$path2"
 
@@ -3931,6 +4644,17 @@ sed -i '/^                rv.setDuration(duration);$/a\
 sed -i '/^        public long getAnimationDuration(/,/^        }$/ s#^        }$#&\n        // Alice patch start 0036\n        /** Returns an optional interpolator for the recover animation. */\n        public @Nullable Interpolator getAnimationInterpolator(int animationType) {\n            return null;\n        }\n        // Alice patch end 0036#' "$path19"
 
 # ---------- 7) TabListContainerViewBinder：初始滚动偏移（当前卡片居中） ----------
+sed -i '/^                        LinearLayoutManager layoutManager =$/,/^                        int end = layoutManager.findLastCompletelyVisibleItemPosition();$/c\
+                        // Alice patch start 0036\
+                        int start =\
+                                AliceTabStackHelper.getFirstCompletelyVisibleItemPosition(\
+                                        recyclerView);\
+                        int end =\
+                                AliceTabStackHelper.getLastCompletelyVisibleItemPosition(\
+                                        recyclerView);\
+                        // Alice patch end 0036\
+' "$path3"
+
 sed -i '/^        LinearLayoutManager layoutManager = (LinearLayoutManager) view.getLayoutManager();$/i\
         // Alice patch start 0036\
         // 横向样式：当前卡片是牌堆最后一张，初始位置居中。\
@@ -3956,9 +4680,64 @@ sed -i '/^            int index = model.get(INITIAL_SCROLL_INDEX);$/a\
 
 # ---------- 8) TabSwitcherPaneBase：允许非 GridLayoutManager ----------
 # 这里原来直接强转 GridLayoutManager，横向样式下会 ClassCastException。
-sed -i 's|^import androidx.recyclerview.widget.GridLayoutManager;$|// Alice patch start 0036\nimport androidx.recyclerview.widget.LinearLayoutManager;\n// Alice patch end 0036|' "$path4"
-sed -i 's|^                    GridLayoutManager lm =$|                    // Alice patch start 0036\n                    LinearLayoutManager lm =|' "$path4"
-sed -i 's|^                            (GridLayoutManager) tabListRecyclerView.getLayoutManager();$|                            (LinearLayoutManager) tabListRecyclerView.getLayoutManager();\n                    // Alice patch end 0036|' "$path4"
+sed -i '/^                    GridLayoutManager lm =$/,/^                    int last = lm.findLastVisibleItemPosition();$/c\
+                    // Alice patch start 0036\
+                    int first =\
+                            AliceTabStackHelper.getFirstVisibleItemPosition(\
+                                    tabListRecyclerView);\
+                    int last =\
+                            AliceTabStackHelper.getLastVisibleItemPosition(\
+                                    tabListRecyclerView);\
+                    RecyclerView.LayoutManager lm = tabListRecyclerView.getLayoutManager();\
+                    if (lm == null) return;\
+                    // Alice patch end 0036\
+' "$path4"
+
+# ---------- 8.0) TabListRecyclerView：可见位置查询兼容纯自定义 LayoutManager ----------
+sed -i '/^    private boolean mBlockTouchInput;$/a\
+    // Alice patch start 0036\
+    private static int sAliceLayoutPassCount;\
+\
+    static boolean isAliceLayoutInProgress() {\
+        return sAliceLayoutPassCount > 0;\
+    }\
+    // Alice patch end 0036\
+' "$path14"
+
+sed -i '/^    protected void onLayout(boolean changed, int l, int t, int r, int b) {$/a\
+        // Alice patch start 0036\
+        sAliceLayoutPassCount++;\
+        try {\
+        // Alice patch end 0036\
+' "$path14"
+
+sed -i '/^        runOnNextLayoutRunnables();$/a\
+        } finally {\
+            sAliceLayoutPassCount--;\
+        }\
+        // Alice patch end 0036\
+' "$path14"
+
+sed -i 's|^        assumeNonNull((LinearLayoutManager) getLayoutManager());$|        // Alice patch start 0036\n        RecyclerView.LayoutManager layoutManager = getLayoutManager();\n        if (layoutManager == null) return;\n        // Alice patch end 0036|' "$path14"
+
+sed -i 's|^        layoutManager.scrollToPositionWithOffset(index, offset);$|        // Alice patch start 0036\n        AliceTabStackHelper.scrollToPositionWithOffset(this, index, offset);\n        // Alice patch end 0036|' "$path14"
+
+sed -i 's|^        LinearLayoutManager layoutManager = (LinearLayoutManager) getLayoutManager();$|        // Alice patch start 0036\n        RecyclerView.LayoutManager layoutManager = getLayoutManager();\n        // Alice patch end 0036|' "$path14"
+
+sed -i 's|^        int firstComplete = layoutManager.findFirstCompletelyVisibleItemPosition();$|        // Alice patch start 0036\n        int firstComplete = AliceTabStackHelper.getFirstCompletelyVisibleItemPosition(this);\n        // Alice patch end 0036|' "$path14"
+
+sed -i 's|^        int lastComplete = layoutManager.findLastCompletelyVisibleItemPosition();$|        // Alice patch start 0036\n        int lastComplete = AliceTabStackHelper.getLastCompletelyVisibleItemPosition(this);\n        // Alice patch end 0036|' "$path14"
+
+sed -i 's|^        int position = layoutManager.findFirstVisibleItemPosition();$|        // Alice patch start 0036\n        int position = AliceTabStackHelper.getFirstVisibleItemPosition(this);\n        // Alice patch end 0036|' "$path14"
+
+sed -i '/^        layoutManager.scrollToPositionWithOffset($/,/^                recyclerViewPosition.getPosition(), recyclerViewPosition.getOffset());$/c\
+        // Alice patch start 0036\
+        AliceTabStackHelper.scrollToPositionWithOffset(\
+                this,\
+                recyclerViewPosition.getPosition(),\
+                recyclerViewPosition.getOffset());\
+        // Alice patch end 0036\
+' "$path14"
 
 # ---------- 8.1) 横向样式：保留完整卡片骨架并后台预热 ----------
 # 上游会在隐藏 3 秒后移除所有缩略图 fetcher、30 秒后清空列表、60 秒后销毁协调器。
@@ -4071,18 +4850,6 @@ sed -i '/^    public void initWithNative() {$/,/^    }$/ s|^        }$|        }
         // Alice patch end 0036|' "$path4"
 
 sed -i 's|^    private final Runnable mDestroyCoordinatorRunnable = this::destroyTabSwitcherPaneCoordinator;$|    // Alice patch start 0036\n    private final Runnable mDestroyCoordinatorRunnable = this::destroyCoordinatorAfterDelay;\n    // Alice patch end 0036|' "$path4"
-
-sed -i '/^        boolean isFullSpaceModeOnAndroidXr = mXrSpaceModeObservableSupplier.get();$/a\
-        // Alice patch start 0036\
-        if (shouldRetainAliceTabSwitcherCoordinator()) {\
-            @Nullable TabSwitcherPaneCoordinator aliceCoordinator =\
-                    getTabSwitcherPaneCoordinator();\
-            if (aliceCoordinator != null) {\
-                aliceCoordinator.refreshAliceCurrentTabPreviewBeforeEntry();\
-            }\
-        }\
-        // Alice patch end 0036
-' "$path4"
 
 sed -i '/^    protected void onNewTabButtonClicked(@Nullable View view) {$/,/^    }$/c\
     // Alice patch start 0036\
@@ -4205,7 +4972,6 @@ sed -i '/^    void updateTab(int index, Tab tab, boolean isUpdatingId, boolean q
             PropertyModel model = mModelList.get(i).model;\
             if (!TabProperties.isTabOrTabGroup(model)) continue;\
             updateThumbnailFetcher(model, Tab.INVALID_TAB_ID);\
-            model.set(TabProperties.FAVICON_FETCHER, null);\
         }\
     }\
 \
@@ -4653,6 +5419,7 @@ sed -i '/^                    mIsAnimatingSupplier.set(false);$/a\
                     if (mIsVisibleSupplier.get()\
                             \&\& coordinator != null\
                             \&\& shouldRetainAliceTabSwitcherCoordinator()) {\
+                        coordinator.refreshAliceCurrentTabPreviewBeforeEntry();\
                         coordinator.prefetchAliceThumbnails();\
                     }\
                     // Alice patch end 0036\
@@ -4688,6 +5455,37 @@ sed -i '/^    void scaleTabGridCardView(@AnimationStatus int status) {$/a\
         // Alice patch end 0036\
 ' "$path12"
 
+sed -i 's|^        titleParams\\.setMarginEnd(endMargin);$|        // Alice patch start 0036\n        if (AliceTabStackHelper.getEffectiveStyle()\n                        != AliceTabStackHelper.STYLE_HORIZONTAL\n                \&\& titleParams.getMarginEnd() != endMargin) {\n        // Alice patch end 0036|' "$path12"
+sed -i 's|^        tabTitle\\.setLayoutParams(titleParams);$|            titleParams.setMarginEnd(endMargin);\n            tabTitle.setLayoutParams(titleParams);\n        }|' "$path12"
+
+sed -i '/^    private static @Nullable WeakReference<Bitmap> sCloseButtonBitmapWeakRef;$/a\
+    // Alice patch start 0036\
+    private boolean mAliceSuppressThumbnailLayout;\
+    // Alice patch end 0036\
+' "$path12"
+
+sed -i '/^    void setTabActionState(@TabActionState int tabActionState) {$/i\
+    // Alice patch start 0036\
+    void setAliceSuppressThumbnailLayout(boolean suppress) {\
+        mAliceSuppressThumbnailLayout = suppress;\
+    }\
+\
+    @Override\
+    public void requestLayout() {\
+        if (AliceTabStackHelper.getEffectiveStyle()\
+                        == AliceTabStackHelper.STYLE_HORIZONTAL\
+                \&\& (mAliceSuppressThumbnailLayout\
+                        || TabListRecyclerView.isAliceLayoutInProgress())) {\
+            return;\
+        }\
+        super.requestLayout();\
+    }\
+    // Alice patch end 0036\
+\
+' "$path12"
+
+sed -i 's|^            if (sizeChanged) {$|            if (sizeChanged\n                    // Alice patch start 0036\n                    \&\& AliceTabStackHelper.getEffectiveStyle()\n                            != AliceTabStackHelper.STYLE_HORIZONTAL\n                    // Alice patch end 0036\n            ) {|' "$path18"
+
 sed -i '/^    public static void bindTab(/,/^    }$/ s|^        assertNonNull(propertyKey);$|&\n        // Alice patch start 0036\n        if (propertyKey == TabProperties.TAB_ACTION_STATE\n                \&\& AliceTabStackHelper.getEffectiveStyle()\n                        != AliceTabStackHelper.STYLE_HORIZONTAL) {\n            AliceTabStackHelper.resetCardTransform(view);\n        }\n        // Alice patch end 0036|' "$path18"
 
 sed -i '/^    public static void onViewRecycled(PropertyModel model, View view) {$/a\
@@ -4697,6 +5495,64 @@ sed -i '/^    public static void onViewRecycled(PropertyModel model, View view) 
             AliceTabStackHelper.resetCardTransform(view);\
         }\
         // Alice patch end 0036\
+' "$path18"
+
+sed -i '/^    public static void onViewRecycled(/,/^    }$/ s|^            thumbnail\.setImageDrawable(null);$|            setThumbnailDrawable(tabGridView, thumbnail, null);|' "$path18"
+
+sed -i '/^    private static void updateThumbnail(/,/^    }$/ s|^            thumbnail\.setImageDrawable(null);$|            setThumbnailDrawable(view, thumbnail, null);|' "$path18"
+
+sed -i '/^        Callback<@Nullable Drawable> callback =$/,/^                };$/c\
+        // Alice patch start 0036\
+        Callback<@Nullable Drawable> callback =\
+                result -> {\
+                    if (model.get(TabProperties.SHOW_THUMBNAIL_SPINNER)) return;\
+                    setThumbnailResult(view, thumbnail, result, thumbnailSize);\
+                };\
+        // Alice patch end 0036\
+' "$path18"
+
+sed -i '/^    private static void updateFavicon(/i\
+    // Alice patch start 0036\
+    private static void setThumbnailDrawable(\
+            ViewLookupCachingFrameLayout view,\
+            TabThumbnailView thumbnail,\
+            @Nullable Drawable drawable) {\
+        final boolean suppressLayout =\
+                AliceTabStackHelper.getEffectiveStyle()\
+                        == AliceTabStackHelper.STYLE_HORIZONTAL;\
+        final TabGridView tabGridView = (TabGridView) view;\
+        if (suppressLayout) tabGridView.setAliceSuppressThumbnailLayout(true);\
+        try {\
+            thumbnail.setImageDrawable(drawable);\
+        } finally {\
+            if (suppressLayout) tabGridView.setAliceSuppressThumbnailLayout(false);\
+        }\
+    }\
+\
+    private static void setThumbnailResult(\
+            ViewLookupCachingFrameLayout view,\
+            TabThumbnailView thumbnail,\
+            @Nullable Drawable result,\
+            Size thumbnailSize) {\
+        final boolean suppressLayout =\
+                AliceTabStackHelper.getEffectiveStyle()\
+                        == AliceTabStackHelper.STYLE_HORIZONTAL;\
+        final TabGridView tabGridView = (TabGridView) view;\
+        if (suppressLayout) tabGridView.setAliceSuppressThumbnailLayout(true);\
+        try {\
+            if (result != null) {\
+                thumbnail.setThumbnailViewState(ThumbnailViewState.THUMBNAIL_LOADED);\
+                TabUtils.setDrawableAndUpdateImageMatrix(thumbnail, result, thumbnailSize);\
+            } else {\
+                thumbnail.setThumbnailViewState(ThumbnailViewState.PLACEHOLDER_LOADED);\
+                thumbnail.setImageDrawable(null);\
+            }\
+        } finally {\
+            if (suppressLayout) tabGridView.setAliceSuppressThumbnailLayout(false);\
+        }\
+    }\
+    // Alice patch end 0036\
+\
 ' "$path18"
 
 sed -i '/^    public Rect getTabThumbnailRect(int tabId) {$/i\

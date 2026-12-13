@@ -1,7 +1,7 @@
 #!/bin/bash
 # 横向牌堆点击非当前标签时，让标签切换的布局和绘制先完成，再启动 Hub 收起动画。
 # 收起动画优先复用进入 Hub 时已经捕获的当前页快照。
-# 进入 Hub 时等待当前标签完成捕获和工具栏合成，再启动入场动画。
+# 进入 Hub 时与默认网格共用 cacheTabThumbnailWithCallback 的抓取和失败回退时序。
 # 当前标签和默认标签网格样式保持原有时序。
 # 依赖 0036-tab-switcher-horizontal.sh、0040-tab-preview-browser-ui.sh。
 
@@ -38,79 +38,30 @@ sed -i '/^    private @Nullable Tab mVisibleTab;$/a\
     // Alice patch end 0088\
 ' "$path4"
 
-# 与默认网格共用捕获时序；未合成工具栏的预览图在回调前补合成。
+# 横向 Hub 与默认网格共用同一次新截图请求；只有系统抓取失败时才使用其既有回退。
 sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@Nullable Bitmap> callback) {$/i\
     // Alice patch start 0088\
-    private static final int ALICE_HUB_THUMBNAIL_MAX_RETRIES = 4;\
-    private static final long ALICE_HUB_THUMBNAIL_RETRY_DELAY_MS = 64L;\
-\
     public void getAliceTabThumbnailForHub(\
             Tab tab, Callback<@Nullable Bitmap> callback) {\
-        getAliceTabThumbnailForHub(tab, callback, /* retryCount= */ 0);\
-    }\
-\
-    private void getAliceTabThumbnailForHub(\
-            Tab tab, Callback<@Nullable Bitmap> callback, int retryCount) {\
         if (!mSnapshotsEnabled) {\
             callback.onResult(null);\
             return;\
         }\
+        captureAliceTabThumbnailForHub(tab, callback);\
+    }\
 \
-        captureFreshTabThumbnailWithCallback(\
+    private void captureAliceTabThumbnailForHub(\
+            Tab tab, Callback<@Nullable Bitmap> callback) {\
+        cacheTabThumbnailWithCallback(\
                 tab,\
+                /* returnBitmap= */ true,\
                 (capturedBitmap) -> {\
                     if (capturedBitmap == null) {\
-                        retryAliceHubThumbnail(tab, callback, retryCount);\
+                        callback.onResult(null);\
                     } else if (!isAliceToolbarComposited(capturedBitmap)) {\
                         composeAliceToolbarForHub(tab, capturedBitmap, callback);\
                     } else {\
                         callback.onResult(capturedBitmap);\
-                    }\
-                });\
-    }\
-\
-    private void retryAliceHubThumbnail(\
-            Tab tab, Callback<@Nullable Bitmap> callback, int retryCount) {\
-        if (tab.isDestroyed()\
-                || tab.isClosing()\
-                || retryCount >= ALICE_HUB_THUMBNAIL_MAX_RETRIES) {\
-            getCachedAliceTabThumbnailForHub(tab, callback);\
-            return;\
-        }\
-        PostTask.postDelayedTask(\
-                TaskTraits.UI_USER_VISIBLE,\
-                () -> getAliceTabThumbnailForHub(tab, callback, retryCount + 1),\
-                ALICE_HUB_THUMBNAIL_RETRY_DELAY_MS * (retryCount + 1));\
-    }\
-\
-    private void getCachedAliceTabThumbnailForHub(\
-            Tab tab, Callback<@Nullable Bitmap> callback) {\
-        int tabId = tab.getId();\
-        @Nullable Bitmap cached = mAliceCompositedThumbnails.get(tabId);\
-        if (cached != null\
-                \&\& !cached.isRecycled()\
-                \&\& (!shouldCaptureAliceToolbar()\
-                        || isAliceToolbarComposited(cached))) {\
-            copyAliceCompositedThumbnailAsync(cached, callback);\
-            return;\
-        }\
-        if (!shouldCaptureAliceToolbar()) {\
-            getEtc1TabThumbnailWithCallback(tabId, callback);\
-            return;\
-        }\
-\
-        @Nullable Bitmap prefetched = mAlicePrefetchedThumbnails.get(tabId);\
-        if (prefetched != null \&\& !prefetched.isRecycled()) {\
-            composeAliceToolbarForHub(tab, prefetched, callback);\
-            return;\
-        }\
-        getEtc1TabThumbnailWithCallback(\
-                tabId,\
-                (bitmap) -> {\
-                    if (bitmap == null) {\
-                        callback.onResult(null);\
-                    } else {\
-                        composeAliceToolbarForHub(tab, bitmap, callback);\
                     }\
                 });\
     }\
@@ -333,7 +284,7 @@ sed -i '/^    public void destroy() {$/a\
 ' "$path1"
 
 # 记录进入 Hub 时捕获的当前页快照，供立即返回时反向缩放。
-# 横向样式优先复用仍有效的 ETC1，只有缓存缺失时才强制重新捕获，避免长静置后唤醒页面抓图。
+# 横向样式复用默认网格的新截图请求，仅在系统抓取失败时采用其既有回退结果。
 sed -i '/^    private void captureTabThumbnail($/,/^    }$/c\
     // Alice patch start 0088\
     private void captureTabThumbnail(\
