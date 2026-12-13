@@ -74,7 +74,7 @@ sed -i '/^    private @Nullable View mNavigationBarBackground;$/a\
 sed -i '/^    private int getNavigationBarHeight() {$/i\
     // Alice patch start 0041\
     private void updateAliceStartupNavigationBarCover(int navigationBarHeight, View anchor) {\
-        if (mAliceInitialPageReady || navigationBarHeight <= 0) {\
+        if (navigationBarHeight <= 0) {\
             removeAliceStartupNavigationBarCover();\
             return;\
         }\
@@ -101,7 +101,7 @@ sed -i '/^    private int getNavigationBarHeight() {$/i\
             aliceCoverParams.height = navigationBarHeight;\
             aliceCover.setLayoutParams(aliceCoverParams);\
         }\
-        aliceCover.setTranslationZ(-1f);\
+        aliceCover.setTranslationZ(1f);\
         aliceCover.setBackgroundColor(mControlContainer.getToolbarBackgroundColor());\
         aliceCover.setVisibility(View.VISIBLE);\
     }\
@@ -156,10 +156,14 @@ sed -i '/^        boolean aliceVisible =$/,/^                                   
         if (aliceToolbarReady \&\& !aliceInitialPageLoading) {\
             mAliceInitialPageReady = true;\
         }\
-        // Alice: suppress the startup navigation-bar cover during search/Omnibox focus.\
+        // Alice: keep the startup cover above the page until the real navigation-bar\
+        // background is visible. Suppress it only while search/Omnibox is focused.\
+        boolean aliceMainNavigationBarVisible =\
+                mNavigationBarBackground != null\
+                        \&\& mNavigationBarBackground.getVisibility() == View.VISIBLE;\
         if (aliceToolbarOnBottom\
-                \&\& !mAliceInitialPageReady\
-                \&\& !mIsOmniboxFocusedSupplier.get()) {\
+                \&\& !mIsOmniboxFocusedSupplier.get()\
+                \&\& (!mAliceInitialPageReady || !aliceMainNavigationBarVisible)) {\
             updateAliceStartupNavigationBarCover(\
                     aliceNavigationBarHeight, aliceControlContainer);\
         } else {\
@@ -196,6 +200,13 @@ sed -i '/^        boolean aliceVisible =$/,/^                                   
                                 || mIsImeAnimationRunning\
                                 || mKeyboardVisibilityDelegate.isKeyboardObscuring(\
                                         aliceControlContainer));\
+        // Alice patch end 0041' "$path6"
+
+sed -i '/^        aliceBackground.setVisibility(aliceVisible ? View.VISIBLE : View.INVISIBLE);$/a\
+        // Alice patch start 0041\
+        if (aliceVisible \&\& mAliceStartupNavigationBarCover != null) {\
+            removeAliceStartupNavigationBarCover();\
+        }\
         // Alice patch end 0041' "$path6"
 
 sed -i '/^            boolean controlsResizeView =$/,/^                    BrowserControlsUtils\.controlsResizeView(mBrowserControlsManager);$/c\

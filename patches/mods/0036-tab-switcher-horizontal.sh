@@ -95,7 +95,6 @@ import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
-import org.chromium.base.Log;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
@@ -116,8 +115,6 @@ import java.util.WeakHashMap;
  */
 @NullMarked
 public final class AliceTabStackHelper {
-    private static final String TAG = "AliceStack";
-    private static final boolean DEBUG_SWIPE_LOGGING = false;
 
     /** SharedPreferences key（与设置页保持一致）。 */
     public static final String PREF_TAB_SWITCHER_STYLE = "alice_tab_switcher_style";
@@ -1334,114 +1331,27 @@ public final class AliceTabStackHelper {
                             .getScaledTouchSlop();
         }
 
-        private void logManagerState(String phase) {
-            if (!DEBUG_SWIPE_LOGGING) return;
-            RecyclerView.ItemAnimator itemAnimator = mRecyclerView.getItemAnimator();
-            Log.i(
-                    TAG,
-                    "state phase="
-                            + phase
-                            + " itemCount="
-                            + getCurrentAdapterItemCount()
-                            + " childCount="
-                            + getChildCount()
-                            + " progress="
-                            + mProgress
-                            + " target="
-                            + mSwipeReplacementTargetProgress
-                            + " replacement="
-                            + mSwipeReplacementActive
-                            + " virtual="
-                            + mSwipeVirtualTargetActive
-                            + " dismiss="
-                            + mDismissingPosition
-                            + " committed="
-                            + mSwipeCommitted
-                            + " push="
-                            + mSwipePushProgress
-                            + " fillProgress="
-                            + mSwipeFillProgress
-                            + " fillAnimating="
-                            + (mSwipeFillAnimator != null)
-                            + " completionPending="
-                            + !areSwipeDismissalCompletionsReady()
-                            + " itemAnimator="
-                            + (itemAnimator == null
-                                    ? "null"
-                                    : itemAnimator.getClass().getSimpleName()));
-        }
-
-        private void logChildren(String phase) {
-            if (!DEBUG_SWIPE_LOGGING) return;
-            for (int i = 0; i < getChildCount(); i++) {
-                View child = getChildAt(i);
-                if (child == null) continue;
-                Log.i(
-                        TAG,
-                        "child phase="
-                                + phase
-                                + " child#="
-                                + i
-                                + " layoutPos="
-                                + getPosition(child)
-                                + " adapterPos="
-                                + mRecyclerView.getChildAdapterPosition(child)
-                                + " left="
-                                + child.getLeft()
-                                + " x="
-                                + child.getX()
-                                + " tx="
-                                + child.getTranslationX()
-                                + " ty="
-                                + child.getTranslationY()
-                                + " scaleX="
-                                + child.getScaleX()
-                                + " scaleY="
-                                + child.getScaleY()
-                                + " alpha="
-                                + child.getAlpha()
-                                + " width="
-                                + child.getWidth()
-                                + " attached="
-                                + child.isAttachedToWindow());
-            }
-        }
-
         @Override
         public void onItemsAdded(
                 RecyclerView recyclerView, int positionStart, int itemCount) {
             super.onItemsAdded(recyclerView, positionStart, itemCount);
-            if (DEBUG_SWIPE_LOGGING) {
-                Log.i(TAG, "items.added start=" + positionStart + " count=" + itemCount);
-            }
-            logManagerState("items.added");
         }
 
         @Override
         public void onItemsRemoved(
                 RecyclerView recyclerView, int positionStart, int itemCount) {
             super.onItemsRemoved(recyclerView, positionStart, itemCount);
-            if (DEBUG_SWIPE_LOGGING) {
-                Log.i(TAG, "items.removed start=" + positionStart + " count=" + itemCount);
-            }
-            logManagerState("items.removed");
         }
 
         @Override
         public void onItemsMoved(
                 RecyclerView recyclerView, int from, int to, int itemCount) {
             super.onItemsMoved(recyclerView, from, to, itemCount);
-            if (DEBUG_SWIPE_LOGGING) {
-                Log.i(TAG, "items.moved from=" + from + " to=" + to + " count=" + itemCount);
-            }
-            logManagerState("items.moved");
         }
 
         @Override
         public void onLayoutChildren(RecyclerView.Recycler recycler, RecyclerView.State state) {
             final int itemCount = state.getItemCount();
-            logManagerState("onLayout.begin");
-            logChildren("onLayout.before");
             if (itemCount == 0) {
                 cancelSwipeFillAnimations();
                 removeAndRecycleAllViews(recycler);
@@ -1480,8 +1390,6 @@ public final class AliceTabStackHelper {
             if (!mSwipeDismissals.isEmpty()) {
                 mRecyclerView.post(this::completeSwipeReplacementAfterFillIfReady);
             }
-            logManagerState("onLayout.end");
-            logChildren("onLayout.after");
             runLayoutCompleted();
         }
 
@@ -1582,16 +1490,6 @@ public final class AliceTabStackHelper {
             }
             final float clampedSwipeProgress = Math.max(0f, Math.min(1f, swipeProgress));
             if (!prepareSwipeReplacement(anchorPosition, clampedSwipeProgress)) return;
-            if (DEBUG_SWIPE_LOGGING) {
-                Log.i(
-                        TAG,
-                        "replacement.update anchor="
-                                + anchorPosition
-                                + " swipe="
-                                + clampedSwipeProgress
-                                + " pendingPush="
-                                + mSwipePushProgress);
-            }
             beginSwipeReplacementFill(anchorPosition);
         }
 
@@ -1625,8 +1523,6 @@ public final class AliceTabStackHelper {
 
         void finishSwipeReplacementAndThen(
                 int anchorPosition, @Nullable Runnable onComplete) {
-            logManagerState("finish.begin");
-            logChildren("finish.before");
             if (mSwipeFillFrozen) {
                 if (onComplete != null) {
                     runWithoutItemAnimations(onComplete);
@@ -1687,17 +1583,6 @@ public final class AliceTabStackHelper {
             mSwipePushAnchor = RecyclerView.NO_POSITION;
             mSwipeFillTargetLayoutApplied = false;
             mSwipeFillPending = true;
-            if (DEBUG_SWIPE_LOGGING) {
-                Log.i(
-                        TAG,
-                        "release.virtual anchor="
-                                + anchorPosition
-                                + " start="
-                                + mSwipeReplacementStartProgress
-                                + " target="
-                                + mSwipeReplacementTargetProgress);
-            }
-            logManagerState("release.requestLayout");
             mRecyclerView.requestLayout();
             final float startFillProgress = mSwipeFillProgress;
             ValueAnimator animator =
@@ -1721,9 +1606,6 @@ public final class AliceTabStackHelper {
                             mSwipeFillAnimator = null;
                             mSwipeFillProgress = 1f;
                             mSwipeFillPending = false;
-                            if (DEBUG_SWIPE_LOGGING) {
-                                Log.i(TAG, "fill.end progress=" + mSwipeFillProgress);
-                            }
                             mRecyclerView.requestLayout();
                             mRecyclerView.post(
                                     () -> completeSwipeReplacementAfterFillIfReady());
@@ -1813,8 +1695,6 @@ public final class AliceTabStackHelper {
                             if (dismissal.completion != null) dismissal.completion.run();
                         }
                     });
-            logManagerState("complete.afterCommit");
-            logChildren("complete.afterCommit");
             mSwipeReplacementCompletionInProgress = false;
             mRecyclerView.requestLayout();
             mRecyclerView.post(this::restoreSwipeItemAnimatorWhenIdle);
@@ -1865,12 +1745,6 @@ public final class AliceTabStackHelper {
             itemAnimator.endAnimations();
             mSwipeSavedItemAnimator = itemAnimator;
             mRecyclerView.setItemAnimator(null);
-            if (DEBUG_SWIPE_LOGGING) {
-                Log.i(
-                        TAG,
-                        "itemAnimator.suspend type="
-                                + itemAnimator.getClass().getSimpleName());
-            }
             if (mSwipeItemAnimatorRestorePending) return;
             mSwipeItemAnimatorRestorePending = true;
             mRecyclerView.post(this::restoreSwipeItemAnimatorWhenIdle);
@@ -1886,12 +1760,6 @@ public final class AliceTabStackHelper {
             if (itemAnimator == null) return;
             itemAnimator.endAnimations();
             mRecyclerView.setItemAnimator(itemAnimator);
-            if (DEBUG_SWIPE_LOGGING) {
-                Log.i(
-                        TAG,
-                        "itemAnimator.restore type="
-                                + itemAnimator.getClass().getSimpleName());
-            }
         }
 
         private void cancelSwipeUndoAnimation() {
@@ -1934,7 +1802,6 @@ public final class AliceTabStackHelper {
         private void clearStaleSwipeStateForNewGesture() {
             // 松手后到 onSwiped 之间 completion 还可能为空，committed 同样必须保留。
             if (mSwipeCommitted || !mSwipeDismissals.isEmpty()) return;
-            logManagerState("gesture.clearStale");
             final boolean hadSwipeState =
                     mSwipeCommitted
                             || mSwipePushActive
@@ -3382,35 +3249,12 @@ public final class AliceTabStackHelper {
                         || (!mSwipeVirtualTargetActive
                                 && !mSwipeReplacementCompletionInProgress
                                 && adapterPosition == RecyclerView.NO_POSITION)) {
-                    if (DEBUG_SWIPE_LOGGING) {
-                        Log.i(
-                                TAG,
-                                "view.recycle reason=noPosition child="
-                                        + child.hashCode()
-                                        + " layoutPos="
-                                        + position
-                                        + " adapterPos="
-                                        + adapterPosition
-                                        + " x="
-                                        + child.getX());
-                    }
                     cancelSwipeFillAnimation(child);
                     sStackCards.remove(child);
                     removeAndRecycleViewAt(i, recycler);
                     continue;
                 }
                 if (position < firstVisible || position > lastVisible) {
-                    final int left = getCardLeftPx(position, cardWidthPx, itemCount);
-                    if (DEBUG_SWIPE_LOGGING) {
-                        Log.i(
-                                TAG,
-                                "view.recycle reason=offscreen pos="
-                                        + position
-                                        + " targetLeft="
-                                        + left
-                                        + " child="
-                                        + child.hashCode());
-                    }
                     cancelSwipeFillAnimation(child);
                     sStackCards.remove(child);
                     removeAndRecycleViewAt(i, recycler);
@@ -3436,18 +3280,6 @@ public final class AliceTabStackHelper {
                         }
                     }
                     addView(child, insertionIndex);
-                    if (DEBUG_SWIPE_LOGGING) {
-                        Log.i(
-                                TAG,
-                                "view.attach pos="
-                                        + position
-                                        + " index="
-                                        + insertionIndex
-                                        + " child="
-                                        + child.hashCode()
-                                        + " x="
-                                        + child.getX());
-                    }
                 }
                 final boolean needsMeasure =
                         child.getWidth() != cardWidthPx
@@ -4122,7 +3954,6 @@ sed -i '/^    private final @Nullable Runnable mOnDragStateChangedListener;$/a\
     private static final float ALICE_STACK_SWIPE_CANCEL_SPEED_PX_PER_MS = 2.4f;\
     private static final float ALICE_REORDER_AUTO_SCROLL_STEP_DP = 3.5f;\
     private static final float ALICE_REORDER_AUTO_SCROLL_EDGE_STEP_DP = 15f;\
-    private static final boolean ALICE_DEBUG_SWIPE_LOGGING = false;\
     private int mAliceSwipePosition = RecyclerView.NO_POSITION;\
     private int mAliceRecoverAnimationType = ItemTouchHelper.ANIMATION_TYPE_SWIPE_CANCEL;\
     private boolean mAliceSwipeRecoveryStarted;\
@@ -4154,12 +3985,6 @@ sed -i '/^    public void onSelectedChanged(/,/^    }$/ s|^        @Nullable Rec
 sed -i '/^            mAliceSwipePosition = viewHolder.getBindingAdapterPosition();$/a\
             // Alice patch start 0036\
             mAliceSwipeRecoveryStarted = false;\
-            if (ALICE_DEBUG_SWIPE_LOGGING) {\
-                org.chromium.base.Log.i(\
-                        "AliceStack",\
-                        "touch.selected pos=" + mAliceSwipePosition\
-                                + " actionState=" + actionState);\
-            }\
             // Alice patch end 0036\
 ' "$path2"
 
@@ -4402,20 +4227,6 @@ sed -i '/^        super.onChildDraw(c, recyclerView, viewHolder, dX, dY, actionS
         // Alice patch end 0036\
 ' "$path2"
 
-sed -i '/^            if (aliceAnchorPosition == RecyclerView.NO_POSITION) return;$/a\
-            // Alice patch start 0036\
-            if (ALICE_DEBUG_SWIPE_LOGGING) {\
-                org.chromium.base.Log.i(\
-                        "AliceStack",\
-                        "touch.draw anchor=" + aliceAnchorPosition\
-                                + " active=" + isCurrentlyActive\
-                                + " recoverType=" + mAliceRecoverAnimationType\
-                                + " dX=" + dX + " dY=" + dY\
-                                + " fillTx=" + aliceSwipeFillTranslationX);\
-            }\
-            // Alice patch end 0036\
-' "$path2"
-
 sed -i '/^    public void onSwiped(RecyclerView.ViewHolder viewHolder, int i) {$/,/^    }$/c\
     // Alice patch start 0036\
     public void onSwiped(RecyclerView.ViewHolder viewHolder, int i) {\
@@ -4430,16 +4241,6 @@ sed -i '/^    public void onSwiped(RecyclerView.ViewHolder viewHolder, int i) {$
         mActionAttempted = true;\
     }\
     // Alice patch end 0036' "$path2"
-
-sed -i '/^        mTabSwipeHandler.onSwipedWithReplacement($/i\
-        // Alice patch start 0036\
-        if (ALICE_DEBUG_SWIPE_LOGGING) {\
-            org.chromium.base.Log.i(\
-                    "AliceStack",\
-                    "touch.onSwiped pos=" + aliceClosePosition + " direction=" + i);\
-        }\
-        // Alice patch end 0036\
-' "$path2"
 
 # 上游把关闭动作移到了 TabSwipeHandler；横向样式提交模型删除后由卡片自行重定向补位。
 sed -i '/^    \/\*\* Resets threshold haptic tracking\./i\
@@ -4480,11 +4281,6 @@ sed -i '/^        super.clearView(recyclerView, viewHolder);$/a\
         // Alice patch start 0036\
         AliceTabStackHelper.onSwipeCleared(recyclerView);\
         mAliceSwipeRecoveryStarted = false;\
-        if (ALICE_DEBUG_SWIPE_LOGGING) {\
-            org.chromium.base.Log.i(\
-                    "AliceStack",\
-                    "touch.clearView pos=" + viewHolder.getBindingAdapterPosition());\
-        }\
         // Alice patch end 0036\
 ' "$path2"
 

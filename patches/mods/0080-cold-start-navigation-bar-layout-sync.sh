@@ -38,6 +38,7 @@ sed -i '/^    private int mNavigationBarBackgroundColor = Integer.MIN_VALUE;$/a\
     private boolean mAliceLastNavigationBarsVisible;\
     private boolean mAliceLayoutAnimationActive;\
     private boolean mAliceNavigationBarLayoutSyncDeferred;\
+    private @Nullable View mAliceNavigationBarFallbackView;\
     private final InsetObserver.WindowInsetObserver mAliceNavigationBarInsetObserver =\
             new InsetObserver.WindowInsetObserver() {\
                 @Override\
@@ -80,6 +81,25 @@ sed -i '/^    private int mNavigationBarBackgroundColor = Integer.MIN_VALUE;$/a\
                 }\
             };\
     // Alice patch end 0080' "$path1"
+
+# 底层 chin 在 Activity 的 XML 布局阶段就已进入 View 树，比运行时动态创建的
+# 模拟导航栏更早参与 measure/draw。工具栏颜色到达时同步它的底色，使冷启动
+# 首帧也有稳定的安全区背景；模拟导航栏创建后继续正常覆盖。
+sed -i '/^    public void setNavigationBarBackgroundColor(int color) {$/a\
+        // Alice patch start 0080\
+        if (mAliceNavigationBarFallbackView == null\
+                || !mAliceNavigationBarFallbackView.isAttachedToWindow()) {\
+            mAliceNavigationBarFallbackView =\
+                    mControlContainer\
+                            .getView()\
+                            .getRootView()\
+                            .findViewById(R.id.edge_to_edge_bottom_chin);\
+        }\
+        View aliceNavigationBarFallbackView = mAliceNavigationBarFallbackView;\
+        if (aliceNavigationBarFallbackView != null) {\
+            aliceNavigationBarFallbackView.setBackgroundColor(color);\
+        }\
+        // Alice patch end 0080' "$path1"
 
 sed -i '/^            updateCurrentPosition(\/\* prefStateChanged= \*\/ true);$/a\
             // Alice patch start 0080\
@@ -318,3 +338,14 @@ sed -i '/^                    public void onFinishedHiding(@LayoutType int layou
                             mToolbarPositionController.setAliceLayoutAnimationActive(false);\
                         }\
                         // Alice patch end 0080' "$path3"
+
+# 颜色回调只会改写已经创建的导航栏 View，不能修正冷启动首帧里尚未创建
+# 或仍为 INVISIBLE 的模拟导航栏。底部工具栏切换为可见时立即补一次创建和
+# 可见性刷新，不等待布局动画结束后投递的下一帧任务。
+sed -i '/^        if (changed) {$/,/^        return changed;$/ s|^            mLayerVisibility = targetVisibility;$|            mLayerVisibility = targetVisibility;\
+            // Alice patch start 0080\
+            if (targetVisibility != LayerVisibility.HIDDEN\
+                    \&\& mCurrentPosition.get() == ControlsPosition.BOTTOM) {\
+                updateNavigationBarBackground();\
+            }\
+            // Alice patch end 0080|' "$path1"
