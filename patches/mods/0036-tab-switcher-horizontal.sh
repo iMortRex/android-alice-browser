@@ -4529,15 +4529,12 @@ sed -i '/^        runOnNextLayoutRunnables();$/a\
         // Alice patch end 0036\
 ' "$path14"
 
-sed -i 's|^        assumeNonNull((LinearLayoutManager) getLayoutManager());$|        // Alice patch start 0036\n        RecyclerView.LayoutManager layoutManager = getLayoutManager();\n        if (layoutManager == null) return;\n        // Alice patch end 0036|' "$path14"
-
-sed -i 's|^        layoutManager.scrollToPositionWithOffset(index, offset);$|        // Alice patch start 0036\n        AliceTabStackHelper.scrollToPositionWithOffset(this, index, offset);\n        // Alice patch end 0036|' "$path14"
+sed -i '/^        assumeNonNull(layoutManager);$/c\
+        // Alice patch start 0036\
+        // The layout manager can be replaced while switching Alice layouts.\
+        // Alice patch end 0036' "$path14"
 
 sed -i 's|^        LinearLayoutManager layoutManager = (LinearLayoutManager) getLayoutManager();$|        // Alice patch start 0036\n        RecyclerView.LayoutManager layoutManager = getLayoutManager();\n        // Alice patch end 0036|' "$path14"
-
-sed -i 's|^        int firstComplete = layoutManager.findFirstCompletelyVisibleItemPosition();$|        // Alice patch start 0036\n        int firstComplete = AliceTabStackHelper.getFirstCompletelyVisibleItemPosition(this);\n        // Alice patch end 0036|' "$path14"
-
-sed -i 's|^        int lastComplete = layoutManager.findLastCompletelyVisibleItemPosition();$|        // Alice patch start 0036\n        int lastComplete = AliceTabStackHelper.getLastCompletelyVisibleItemPosition(this);\n        // Alice patch end 0036|' "$path14"
 
 sed -i 's|^        int position = layoutManager.findFirstVisibleItemPosition();$|        // Alice patch start 0036\n        int position = AliceTabStackHelper.getFirstVisibleItemPosition(this);\n        // Alice patch end 0036|' "$path14"
 
@@ -5266,8 +5263,8 @@ sed -i '/^    void scaleTabGridCardView(@AnimationStatus int status) {$/a\
         // Alice patch end 0036\
 ' "$path12"
 
-sed -i 's|^        titleParams\\.setMarginEnd(endMargin);$|        // Alice patch start 0036\n        if (AliceTabStackHelper.getEffectiveStyle()\n                        != AliceTabStackHelper.STYLE_HORIZONTAL\n                \&\& titleParams.getMarginEnd() != endMargin) {\n        // Alice patch end 0036|' "$path12"
-sed -i 's|^        tabTitle\\.setLayoutParams(titleParams);$|            titleParams.setMarginEnd(endMargin);\n            tabTitle.setLayoutParams(titleParams);\n        }|' "$path12"
+sed -i 's|^        titleParams[.]setMarginEnd(endMargin);$|        // Alice patch start 0036\n        if (AliceTabStackHelper.getEffectiveStyle()\n                        != AliceTabStackHelper.STYLE_HORIZONTAL\n                \&\& titleParams.getMarginEnd() != endMargin) {\n        // Alice patch end 0036|' "$path12"
+sed -i 's|^        tabTitle[.]setLayoutParams(titleParams);$|            // Alice patch start 0036\n            titleParams.setMarginEnd(endMargin);\n            tabTitle.setLayoutParams(titleParams);\n        }\n            // Alice patch end 0036|' "$path12"
 
 sed -i '/^    private static @Nullable WeakReference<Bitmap> sCloseButtonBitmapWeakRef;$/a\
     // Alice patch start 0036\

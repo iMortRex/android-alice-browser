@@ -617,7 +617,7 @@ sed -i '/^        int aliceConfiguredBackgroundColor =$/,/^        }$/c\
         }\
         // Alice patch end 0075' "$path4"
 
-sed -i '/^        aliceCover.setTranslationZ(-1f);$/i\
+sed -i '/^        aliceCover.setTranslationZ(1f);$/i\
         // Alice patch start 0075\
         aliceCover.setTag("alice_startup_navigation_bar_cover");\
         // Alice patch end 0075' "$path4"
