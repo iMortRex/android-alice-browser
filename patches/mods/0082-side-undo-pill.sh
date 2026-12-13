@@ -131,6 +131,14 @@ sed -i '/^    void adjustViewPosition() {$/i\
     // Alice patch end 0082\
 ' "$path1"
 
+# 撤销关闭使用普通正文色，其他 Snackbar 保留原有按钮文本样式。
+sed -i 's|^        mActionButtonView\.setTextAppearance(getButtonTextAppearance(snackbar));$|        // Alice patch start 0082\
+        mActionButtonView.setTextAppearance(\
+                isAliceActionOnlyUndoSnackbar()\
+                        ? R.style.TextAppearance_TextMedium_Primary\
+                        : getButtonTextAppearance(snackbar));\
+        // Alice patch end 0082|' "$path1"
+
 # 中文使用简短完整文案，其他语言沿用 Snackbar 已有的本地化操作文案。
 sed -i '/^            mActionButtonView\.setContentDescription(snackbar\.getActionText());$/,/^            setViewText(mActionButtonView, snackbar\.getActionText(), animate);$/c\
             // Alice patch start 0082\
@@ -153,6 +161,20 @@ sed -i '/^            mActionButtonView\.setContentDescription(snackbar\.getActi
                 setViewText(mActionButtonView, snackbar.getActionText(), animate);\
             }\
             // Alice patch end 0082' "$path1"
+
+# 撤销胶囊使用固定的 Surface Bright 资源，其他 Snackbar 保持默认背景色。
+sed -i '/^        mBackgroundColor = calculateBackgroundColor(mContainerView, snackbar);$/a\
+        // Alice patch start 0082\
+        if (isAliceActionOnlyUndoSnackbar()) {\
+            mBackgroundColor =\
+                    mContainerView\
+                            .getContext()\
+                            .getColor(\
+                                    org.chromium.components.browser_ui.styles.R.color\
+                                            .alice_fixed_browser_surface_bright);\
+        }\
+        // Alice patch end 0082\
+' "$path1"
 
 # 单按钮撤销气泡按内容测量宽度，其他 Snackbar 保持原有最大宽度规则。
 sed -i 's|^        int targetWidth = Math\.min(mMaxWidth, mParent\.getWidth() - 2 \* mSnackbarMargin);$|        // Alice patch start 0082\
