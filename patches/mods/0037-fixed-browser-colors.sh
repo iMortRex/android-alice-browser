@@ -479,7 +479,7 @@ sed -i '/^    private static void updateCursorAndSelectHandleColor(UrlBar view, 
         // Alice patch end 0037\
     }' "$path25"
 
-# 26) 普通模式下激活标签卡的强调背景在浅色使用固定浅灰，深色保持现有值。
+# 26) 普通模式下激活和未激活标签卡的外层背景使用固定标签管理页颜色。
 sed -i '/^    public static @ColorInt int getCardViewBackgroundColor($/,/^    }$/c\
     public static @ColorInt int getCardViewBackgroundColor(\
             Context context,\
@@ -499,10 +499,14 @@ sed -i '/^    public static @ColorInt int getCardViewBackgroundColor($/,/^    }$
             if (colorId != null) {\
                 return TabGroupColorPickerUtils.getTabGroupCardColor(context, colorId, isIncognito);\
             }\
+            // Alice patch start 0037\
             return isIncognito\
                     ? ContextCompat.getColor(\
                             context, R.color.gm3_baseline_surface_container_highest_dark)\
-                    : SemanticColorUtils.getColorSurfaceContainerHighest(context);\
+                    : context.getColor(\
+                            org.chromium.components.browser_ui.styles.R.color\
+                                    .alice_tab_management_selected_surface);\
+            // Alice patch end 0037\
         }\
     }' "$path26"
 

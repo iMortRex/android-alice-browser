@@ -1,5 +1,6 @@
 #!/bin/bash
-# 底部 edge-to-edge chin：启用 3 键导航、从 Blink 视口排除 chin，并保留 Hub 底部高度。
+# 底部 edge-to-edge chin：启用 3 键导航、从 Blink 视口排除 chin，保留 Hub 底部高度，
+# 并在搜索页隐藏 chin 但保留其布局高度。
 
 set -e
 
@@ -8,6 +9,9 @@ path2="chrome/browser/ui/android/edge_to_edge/internal/java/src/org/chromium/chr
 path3="chrome/browser/ui/android/edge_to_edge/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeControllerCreator.java"
 path4="chrome/browser/browser_controls/android/java/src/org/chromium/chrome/browser/browser_controls/BottomControlsStacker.java"
 path5="chrome/browser/ui/android/edge_to_edge/internal/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeBottomChinMediator.java"
+path6="chrome/browser/ui/android/edge_to_edge/internal/java/src/org/chromium/chrome/browser/ui/edge_to_edge/EdgeToEdgeBottomChinCoordinator.java"
+path7="chrome/android/java/src/org/chromium/chrome/browser/tabbed_mode/TabbedRootUiCoordinator.java"
+path8="ui/edge_to_edge/android/java/src/org/chromium/ui/edge_to_edge/SystemBarColorHelper.java"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0032' "$path1"; then
@@ -87,3 +91,90 @@ sed -i 's|^        int newHeight = mEdgeToEdgeBottomInsetPx;$|        // Alice p
 
 # Hub 布局也保留底部 chin 高度，避免进入和退出动画高度变化。
 sed -i 's|^\( *\)layoutType == LayoutType.BROWSING$|\1layoutType == LayoutType.BROWSING\n\1// Alice patch start 0032\n\1        \|\| layoutType == LayoutType.HUB\n\1// Alice patch end 0032|' "$path1"
+
+# 搜索页只隐藏 chin 的合成绘制和占位 View，保留图层高度供底置工具栏避让。
+sed -i '/^    private boolean mHasSafeAreaConstraint;$/a\
+    // Alice patch start 0032\
+    private boolean mAliceSearchPageFocused;\
+    // Alice patch end 0032' "$path5"
+
+sed -i '/^        boolean heightChanged = mModel.get(HEIGHT) != newHeight;$/i\
+        // Alice patch start 0032\
+        if (mAliceSearchPageFocused) newVisibility = false;\
+        // Alice patch end 0032\
+' "$path5"
+
+sed -i 's|^        mModel\.set(IS_VISIBLE, isVisibleBasedOnOffset());$|        // Alice patch start 0032\n        mModel.set(\n                IS_VISIBLE,\n                isVisibleBasedOnOffset() \&\& !mAliceSearchPageFocused);\n        // Alice patch end 0032|' "$path5"
+
+sed -i '/^    private void updateHeightAndVisibility() {$/i\
+    // Alice patch start 0032\
+    void setSearchPageFocused(boolean focused) {\
+        if (mAliceSearchPageFocused == focused) return;\
+        mAliceSearchPageFocused = focused;\
+        updateHeightAndVisibility();\
+    }\
+    // Alice patch end 0032\
+\
+' "$path5"
+
+sed -i '/^    \/\/ SystemBarColorHelper$/i\
+    // Alice patch start 0032\
+    @Override\
+    public void setSearchPageFocused(boolean focused) {\
+        mMediator.setSearchPageFocused(focused);\
+    }\
+    // Alice patch end 0032\
+\
+' "$path6"
+
+sed -i '/^    void setNavigationBarColor(@ColorInt int color);$/i\
+    // Alice patch start 0032\
+    /** Sets whether the search page is focused and decorative bottom bars should be hidden. */\
+    default void setSearchPageFocused(boolean focused) {}\
+    // Alice patch end 0032\
+\
+' "$path8"
+
+sed -i '/^        mSystemBarColorHelperSupplier\.set(bottomChinColorHelper);$/a\
+        // Alice patch start 0032\
+        if (mToolbarManager != null\
+                \&\& mToolbarManager.isUrlBarFocused()) {\
+            bottomChinColorHelper.setSearchPageFocused(true);\
+        }\
+        // Alice patch end 0032' "$path7"
+
+sed -i '/^    private void initStatusIndicatorCoordinator(LayoutManagerImpl layoutManager) {$/i\
+    // Alice patch start 0032\
+    private void updateAliceSearchPageBottomChin(boolean hasFocus) {\
+        SystemBarColorHelper aliceColorHelper = mSystemBarColorHelperSupplier.get();\
+        if (aliceColorHelper != null) {\
+            aliceColorHelper.setSearchPageFocused(hasFocus);\
+        }\
+    }\
+    // Alice patch end 0032\
+' "$path7"
+
+sed -i '/^        mUrlFocusChangeListener =$/,/^                };$/c\
+        // Alice patch start 0032\
+        mUrlFocusChangeListener =\
+                new UrlFocusChangeListener() {\
+                    @Override\
+                    public void onUrlFocusChange(boolean hasFocus) {\
+                        // Offline indicator should assume the UrlBar is focused if it is focusing.\
+                        if (hasFocus) {\
+                            isUrlBarFocusedSupplier.set(true);\
+                            updateAliceSearchPageBottomChin(true);\
+                        }\
+                    }\
+\
+                    @Override\
+                    public void onUrlAnimationFinished(boolean hasFocus) {\
+                        // Wait for the animation to finish before notifying that UrlBar is\
+                        // unfocused.\
+                        if (!hasFocus) {\
+                            isUrlBarFocusedSupplier.set(false);\
+                            updateAliceSearchPageBottomChin(false);\
+                        }\
+                    }\
+                };\
+        // Alice patch end 0032' "$path7"

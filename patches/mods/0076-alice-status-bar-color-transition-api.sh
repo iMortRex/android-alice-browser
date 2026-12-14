@@ -77,7 +77,7 @@ public final class AliceStatusBarColorTransitionController {
 
     /** Animates from the current color to {@code targetColor}. */
     public int animateTo(@ColorInt int targetColor, long durationMs) {
-        return animateTo(null, targetColor, durationMs);
+        return animateTo(null, targetColor, durationMs, null);
     }
 
     /**
@@ -88,6 +88,19 @@ public final class AliceStatusBarColorTransitionController {
      */
     public int animateTo(
             @Nullable Integer startColor, @ColorInt int targetColor, long durationMs) {
+        return animateTo(startColor, targetColor, durationMs, null);
+    }
+
+    /**
+     * Starts a new transition with an optional interpolator.
+     *
+     * <p>When {@code interpolator} is null, the emphasized interpolator is used.
+     */
+    public int animateTo(
+            @Nullable Integer startColor,
+            @ColorInt int targetColor,
+            long durationMs,
+            @Nullable TimeInterpolator interpolator) {
         int token = ++mNextToken;
         mCurrentToken = token;
         mOverrideActive = true;
@@ -120,7 +133,8 @@ public final class AliceStatusBarColorTransitionController {
         mTargetColor = targetColor;
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(durationMs);
-        animator.setInterpolator(Interpolators.EMPHASIZED);
+        animator.setInterpolator(
+                interpolator != null ? interpolator : Interpolators.EMPHASIZED);
         animator.addUpdateListener(
                 animation -> {
                     if (generation != mGeneration) return;
@@ -190,6 +204,11 @@ public final class AliceStatusBarColorTransitionController {
 // Alice patch end 0076
 ALICE_EOF
 printf '}\n' >> "$path1"
+
+sed -i '/^import android.animation.ValueAnimator;$/i\
+// Alice patch start 0076\
+import android.animation.TimeInterpolator;\
+// Alice patch end 0076' "$path1"
 
 sed -i '/^import java.util.Map;$/i\
 // Alice patch start 0076\

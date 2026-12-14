@@ -751,6 +751,7 @@ sed -i '/^    private boolean mIsOmniboxFocused;$/a\
     private final AliceStatusBarColorTransitionController.Observer\
             mAliceSearchStatusBarObserver = ignored -> updateStatusBarColor();\
     private int mAliceSearchStatusBarToken;\
+    private boolean mAliceSearchStatusBarIgnoreOverride;\
     // Alice patch end 0073\
 ' "$path6"
 
@@ -760,6 +761,21 @@ sed -i '/^        mActivity = activity;$/a\
                 AliceStatusBarColorTransitionController.forActivity(activity);\
         mAliceSearchStatusBarController.addObserver(mAliceSearchStatusBarObserver);\
         // Alice patch end 0073\
+' "$path6"
+
+sed -i '/^    \/\/ StatusIndicatorCoordinator\.StatusIndicatorObserver implementation\.$/i\
+    // Alice patch start 0073\
+    private @ColorInt int calculateAliceSearchStatusBarTargetColor() {\
+        boolean aliceWasIgnoringOverride = mAliceSearchStatusBarIgnoreOverride;\
+        mAliceSearchStatusBarIgnoreOverride = true;\
+        try {\
+            return ColorUtils.getOpaqueColor(calculateFinalStatusBarColor());\
+        } finally {\
+            mAliceSearchStatusBarIgnoreOverride = aliceWasIgnoringOverride;\
+        }\
+    }\
+    // Alice patch end 0073\
+\
 ' "$path6"
 
 sed -i '/^    public void onUrlFocusChange(boolean hasFocus) {$/,/^    }$/c\
@@ -777,14 +793,17 @@ sed -i '/^    public void onUrlFocusChange(boolean hasFocus) {$/,/^    }$/c\
                                                     mCurrentTab));\
             mIsOmniboxFocused = true;\
             @ColorInt int targetColor =\
-                    ColorUtils.getOpaqueColor(calculateDefaultStatusBarColor());\
+                    calculateAliceSearchStatusBarTargetColor();\
             setStatusBarColor(\
                     mEdgeToEdgeSystemBarColorHelper,\
                     mActivity,\
                     startColor);\
             int aliceToken =\
                     mAliceSearchStatusBarController.animateTo(\
-                            startColor, targetColor, ALICE_SEARCH_STATUS_BAR_FADE_MS);\
+                            startColor,\
+                            targetColor,\
+                            ALICE_SEARCH_STATUS_BAR_FADE_MS,\
+                            Interpolators.FAST_OUT_SLOW_IN_INTERPOLATOR);\
             mAliceSearchStatusBarToken = aliceToken;\
             mActivity\
                     .getWindow()\
@@ -802,28 +821,17 @@ sed -i '/^    public void onUrlFocusChange(boolean hasFocus) {$/,/^    }$/c\
                             ALICE_SEARCH_STATUS_BAR_FADE_MS + 16L);\
         } else {\
             mIsOmniboxFocused = false;\
-            @ColorInt int startColor =\
-                    mAliceSearchStatusBarController.hasColor()\
-                            ? mAliceSearchStatusBarController.getCurrentColor()\
-                            : ColorUtils.getOpaqueColor(\
-                                    mStatusBarColorWithoutStatusIndicator);\
             @ColorInt int targetColor =\
-                    isStandardNtp()\
-                            ? ColorUtils.getOpaqueColor(mBackgroundColorForNtp)\
-                            : mCurrentTab == null\
-                                    ? ColorUtils.getOpaqueColor(\
-                                            calculateDefaultStatusBarColor())\
-                                    : ColorUtils.getOpaqueColor(\
-                                            mTopUiThemeColor.getToolbarBackgroundColor(\
-                                                    mCurrentTab));\
+                    calculateAliceSearchStatusBarTargetColor();\
+            // The full-screen exit snapshot owns the visible transition. Commit the underlying\
+            // status bar color so the same crossfade carries both the page and status bar.\
             int aliceToken =\
-                    mAliceSearchStatusBarController.animateTo(\
-                            startColor, targetColor, ALICE_SEARCH_STATUS_BAR_FADE_MS);\
+                    mAliceSearchStatusBarController.animateTo(targetColor, 0L);\
             mAliceSearchStatusBarToken = aliceToken;\
             mActivity\
                     .getWindow()\
                     .getDecorView()\
-                    .postDelayed(\
+                    .post(\
                             () -> {\
                                 if (mAliceSearchStatusBarToken != aliceToken\
                                         || mIsOmniboxFocused) {\
@@ -832,12 +840,19 @@ sed -i '/^    public void onUrlFocusChange(boolean hasFocus) {$/,/^    }$/c\
                                 mAliceSearchStatusBarController.clearOverride(aliceToken);\
                                 mAliceSearchStatusBarToken = 0;\
                                 updateStatusBarColor();\
-                            },\
-                            ALICE_SEARCH_STATUS_BAR_FADE_MS + 16L);\
+                            });\
         }\
         // Alice patch end 0073\
         updateStatusBarColor();\
     }\
+' "$path6"
+
+sed -i '/^        statusBarColor = applyCurrentScrimToColor(statusBarColor);$/a\
+        // Alice patch start 0073\
+        if (mAliceSearchStatusBarIgnoreOverride) {\
+            return ColorUtils.getOpaqueColor(statusBarColor);\
+        }\
+        // Alice patch end 0073\
 ' "$path6"
 
 sed -i '/^        @ColorInt int statusBarColor = calculateFinalStatusBarColor();$/a\

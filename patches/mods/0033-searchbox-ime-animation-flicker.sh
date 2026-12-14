@@ -427,11 +427,8 @@ sed -i '/^                        WindowManager.LayoutParams.SOFT_INPUT_STATE_AL
 #    延伸层覆盖，工具栏本身不再为了填背景而永久上移。
 sed -i '/^            int maxHeight = windowHeight - keyboardHeight - statusBarHeight;$/c\
             // Alice patch start 0033\
-            int aliceNavigationBarHeight = getNavigationBarHeight();\
             int aliceBottomInset =\
-                    mIsImeAnimationRunning\
-                            ? keyboardHeight\
-                            : Math.max(keyboardHeight, aliceNavigationBarHeight);\
+                    Math.max(keyboardHeight, getNavigationBarHeight());\
             int maxHeight = windowHeight - aliceBottomInset - statusBarHeight;\
             // Alice patch end 0033' "$path1"
 
