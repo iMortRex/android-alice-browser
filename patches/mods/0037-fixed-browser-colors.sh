@@ -44,6 +44,29 @@ path17="components/messages/android/internal/java/res/drawable/message_bg_tinted
 # 低内存设备会覆盖消息气泡背景，需沿用同一 highest 背景
 path18="components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerView.java"
 
+# 开关共享样式
+path19="components/browser_ui/styles/android/java/res/values/styles.xml"
+
+# 搜索页搜索框和建议列表
+path20="chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/styles/OmniboxResourceProvider.java"
+
+# 地址栏输入光标
+path21="chrome/android/java/res/layout/url_bar.xml"
+path22="chrome/android/java/res/drawable/text_cursor_lowend.xml"
+path23="chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java"
+
+# 设置页开关直接在绑定后覆盖 MaterialSwitch 的状态色
+path24="components/browser_ui/settings/android/widget/java/src/org/chromium/components/browser_ui/settings/ChromeSwitchPreference.java"
+
+# 地址栏运行时对光标和文本选择手柄的着色
+path25="chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarViewBinder.java"
+
+# 标签管理页激活卡片背景
+path26="chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabCardThemeUtil.java"
+
+# Hub 工具栏中的真实新建标签按钮背景色
+path27="chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubColors.java"
+
 # 检测是否已应用
 if grep -q 'Alice patch start 0037' "$path1"; then
     exit 100
@@ -163,6 +186,8 @@ sed -i '/^<resources xmlns:tools="http:\/\/schemas.android.com\/tools">$/a\
     <!-- Alice patch start 0037 -->\
     <color name="alice_fixed_browser_background">#FFFFFF</color>\
     <color name="alice_fixed_browser_text">@color/baseline_neutral_10</color>\
+    <color name="alice_fixed_browser_text_secondary">@color/baseline_neutral_40</color>\
+    <color name="alice_tab_management_selected_surface">#F0F0F0</color>\
     <color name="alice_fixed_browser_primary">@color/alice_fixed_browser_surface_bright</color>\
     <color name="alice_fixed_browser_on_primary">@color/alice_fixed_browser_text</color>\
     <color name="alice_fixed_browser_control">@color/alice_fixed_browser_text</color>\
@@ -183,6 +208,8 @@ sed -i '/^<resources>$/a\
     <!-- Alice patch start 0037 -->\
     <color name="alice_fixed_browser_background">#141414</color>\
     <color name="alice_fixed_browser_text">@color/baseline_neutral_90</color>\
+    <color name="alice_fixed_browser_text_secondary">@color/baseline_neutral_70</color>\
+    <color name="alice_tab_management_selected_surface">@color/alice_fixed_browser_surface_bright</color>\
     <color name="alice_fixed_browser_primary">@color/alice_fixed_browser_surface_bright</color>\
     <color name="alice_fixed_browser_on_primary">@color/alice_fixed_browser_text</color>\
     <color name="alice_fixed_browser_control">@color/alice_fixed_browser_text</color>\
@@ -300,3 +327,220 @@ sed -i '/^        int radius = getResources()\.getDimensionPixelOffset(R\.dimen\
                 getResources().getDimension(R.dimen.message_banner_radius));\
         mMessageBanner.setBackground(aliceMessageSurface);\
         // Alice patch end 0037' "$path18"
+
+# 19) 开关轨道使用固定 high 色；滑块和按压状态统一使用 onPrimary。
+sed -i '/^    <style name="Widget\.BrowserUI\.Switch" parent="Widget\.Material3\.CompoundButton\.MaterialSwitch">$/,/^    <\/style>$/c\
+    <!-- Alice patch start 0037 -->\
+    <style name="Widget.BrowserUI.Switch" parent="Widget.Material3.CompoundButton.MaterialSwitch">\
+        <item name="android:scaleX">@fraction/material_switch_scale_fraction</item>\
+        <item name="android:scaleY">@fraction/material_switch_scale_fraction</item>\
+        <item name="android:minHeight">@dimen/switch_pre_scale_min_height</item>\
+        <item name="trackTint">@color/alice_fixed_browser_surface_high</item>\
+        <item name="useMaterialThemeColors">false</item>\
+        <item name="rippleColor">?attr/colorOnPrimary</item>\
+    </style>\
+    <!-- Alice patch end 0037 -->' "$path19"
+
+# 20) 浅色搜索页反转页面与搜索框/建议项背景；深色保持现有 highest 搜索框。
+sed -i '/^    public @ColorInt int getStandardSuggestionBackgroundColor() {$/,/^    }$/c\
+    // Alice patch start 0037\
+    public @ColorInt int getStandardSuggestionBackgroundColor() {\
+        boolean aliceLightMode =\
+                (mContext.getResources().getConfiguration().uiMode\
+                                \& Configuration.UI_MODE_NIGHT_MASK)\
+                        != Configuration.UI_MODE_NIGHT_YES;\
+        return aliceLightMode\
+                ? SemanticColorUtils.getColorSurfaceBright(mContext)\
+                : SemanticColorUtils.getColorSurfaceContainerHighest(mContext);\
+    }\
+    // Alice patch end 0037' "$path20"
+
+# 21) 普通设备继续使用系统光标；固定主文本色通过 colorControlActivated 生效。
+sed -i '/^<org\.chromium\.chrome\.browser\.omnibox\.UrlBarApi26$/,/^    app:leading="@dimen\/text_size_large_leading"\/>$/c\
+<!-- Alice patch start 0037 -->\
+<org.chromium.chrome.browser.omnibox.UrlBarApi26\
+    xmlns:android="http://schemas.android.com/apk/res/android"\
+    xmlns:app="http://schemas.android.com/apk/res-auto"\
+    android:id="@+id/url_bar"\
+    android:layout_width="0dp"\
+    android:layout_height="wrap_content"\
+    android:background="@null"\
+    android:minHeight="@dimen/location_bar_height"\
+    android:gravity="center_vertical"\
+    android:singleLine="true"\
+    android:imeOptions="actionGo|flagNoExtractUi|flagNoFullscreen"\
+    android:textAppearance="@style/TextAppearance.SearchBoxText"\
+    android:hint="@string/omnibox_empty_hint"\
+    android:textAlignment="viewStart"\
+    android:importantForAutofill="no"\
+    android:textCursorDrawable="@drawable/text_cursor_lowend"\
+    app:layout_constraintStart_toEndOf="@id/location_bar_status"\
+    app:layout_constraintEnd_toStartOf="@id/action_buttons_segment"\
+    app:layout_goneMarginEnd="@dimen/location_bar_end_padding"\
+    app:layout_constraintTop_toBottomOf="@id/location_bar_attachments"\
+    app:layout_constraintHorizontal_weight="1"\
+    app:layout_constraintWidth_min="@dimen/location_bar_min_url_width"\
+    app:leading="@dimen/text_size_large_leading"/>\
+<!-- Alice patch end 0037 -->' "$path21"
+
+# 22) 低内存设备专用光标保持系统原始尺寸，并使用固定主文本色。
+sed -i '/^    <size android:width="2dp" \/>$/,/^    <solid android:color="?android:attr\/colorControlActivated" \/>$/c\
+    <!-- Alice patch start 0037 -->\
+    <size android:width="2dp" />\
+    <solid android:color="@color/alice_fixed_browser_control" />\
+    <!-- Alice patch end 0037 -->' "$path22"
+
+# 23) 地址栏聚焦时直接显示光标，不额外依赖视图的 selected 状态。
+sed -i '/^    private void updateCursorVisibility() {$/,/^    }$/c\
+    private void updateCursorVisibility() {\
+        // Alice patch start 0037\
+        super.setCursorVisible(mDesiredCursorVisible \&\& hasWindowFocus() \&\& isFocused());\
+        // Alice patch end 0037\
+    }' "$path23"
+
+# 24) MaterialSwitch 的样式状态色在部分运行路径仍由控件自身覆盖；
+#     绑定后直接设置公开 tint API，确保轨道、圆钮和描边使用固定颜色。
+sed -i '/^import android\.content\.Context;$/a\
+// Alice patch start 0037\
+import android.content.res.ColorStateList;\
+// Alice patch end 0037' "$path24"
+
+sed -i '/^import androidx\.preference\.SwitchPreferenceCompat;$/a\
+\
+// Alice patch start 0037\
+import com.google.android.material.materialswitch.MaterialSwitch;\
+// Alice patch end 0037' "$path24"
+
+sed -i '/^import org\.chromium\.build\.annotations\.Nullable;$/a\
+// Alice patch start 0037\
+import org.chromium.components.browser_ui.styles.SemanticColorUtils;\
+// Alice patch end 0037' "$path24"
+
+sed -i '/^        super\.onBindViewHolder(holder);$/a\
+\
+        // Alice patch start 0037\
+        MaterialSwitch aliceSwitch =\
+                (MaterialSwitch)\
+                        holder.itemView.findViewById(\
+                                org.chromium.components.browser_ui.widget.R.id.switchWidget);\
+        if (aliceSwitch != null) {\
+            int aliceActiveColor =\
+                    getContext().getColor(\
+                            org.chromium.components.browser_ui.styles.R.color\
+                                    .alice_fixed_browser_control);\
+            int aliceSecondaryColor =\
+                    getContext().getColor(\
+                            org.chromium.components.browser_ui.styles.R.color\
+                                    .alice_fixed_browser_text_secondary);\
+            aliceSwitch.setTrackTintList(\
+                    ColorStateList.valueOf(\
+                            SemanticColorUtils.getColorSurfaceContainerHigh(getContext())));\
+            aliceSwitch.setThumbTintList(\
+                    new ColorStateList(\
+                            new int[][] {\
+                                {android.R.attr.state_checked},\
+                                new int[] {}\
+                            },\
+                            new int[] {aliceActiveColor, aliceSecondaryColor}));\
+            aliceSwitch.setTrackDecorationTintList(\
+                    ColorStateList.valueOf(aliceSecondaryColor));\
+        }\
+        // Alice patch end 0037' "$path24"
+
+# 25) 光标使用主文本色；文本选择手柄保留独立的默认主题强调色。
+sed -i '/^import com\.google\.android\.material\.color\.MaterialColors;$/c\
+// Alice patch start 0037\
+import com.google.android.material.color.DynamicColors;\
+import com.google.android.material.color.MaterialColors;\
+// Alice patch end 0037' "$path25"
+
+sed -i '/^    private static void updateCursorAndSelectHandleColor(UrlBar view, boolean useIncognitoColors) {$/,/^    }$/c\
+    private static void updateCursorAndSelectHandleColor(UrlBar view, boolean useIncognitoColors) {\
+        // Alice patch start 0037\
+        final Drawable textCursor = assumeNonNull(view.getTextCursorDrawable());\
+        final Drawable textSelectHandle = assumeNonNull(view.getTextSelectHandle());\
+        final Drawable textSelectHandleLeft = assumeNonNull(view.getTextSelectHandleLeft());\
+        final Drawable textSelectHandleRight = assumeNonNull(view.getTextSelectHandleRight());\
+\
+        final android.content.Context dynamicContext =\
+                DynamicColors.wrapContextIfAvailable(view.getContext());\
+        final @ColorInt int cursorColor = view.getCurrentTextColor();\
+        final @ColorInt int handleColor =\
+                useIncognitoColors\
+                        ? view.getContext().getColor(R.color.default_control_color_active_dark)\
+                        : MaterialColors.getColor(\
+                                dynamicContext,\
+                                R.attr.colorPrimary,\
+                                view.getCurrentTextColor());\
+        textCursor.mutate().setTint(cursorColor);\
+        textSelectHandle.mutate().setTint(handleColor);\
+        textSelectHandleLeft.mutate().setTint(handleColor);\
+        textSelectHandleRight.mutate().setTint(handleColor);\
+        // Alice patch end 0037\
+    }' "$path25"
+
+# 26) 普通模式下激活标签卡的强调背景在浅色使用固定浅灰，深色保持现有值。
+sed -i '/^    public static @ColorInt int getCardViewBackgroundColor($/,/^    }$/c\
+    public static @ColorInt int getCardViewBackgroundColor(\
+            Context context,\
+            boolean isIncognito,\
+            boolean isSelected,\
+            @Nullable @TabGroupColorId Integer colorId) {\
+        if (isSelected) {\
+            // Incognito does not use dynamic colors, so it can use colors from resources.\
+            // Alice patch start 0037\
+            return isIncognito\
+                    ? ContextCompat.getColor(context, R.color.incognito_tab_bg_selected_color)\
+                    : context.getColor(\
+                            org.chromium.components.browser_ui.styles.R.color\
+                                    .alice_tab_management_selected_surface);\
+            // Alice patch end 0037\
+        } else {\
+            if (colorId != null) {\
+                return TabGroupColorPickerUtils.getTabGroupCardColor(context, colorId, isIncognito);\
+            }\
+            return isIncognito\
+                    ? ContextCompat.getColor(\
+                            context, R.color.gm3_baseline_surface_container_highest_dark)\
+                    : SemanticColorUtils.getColorSurfaceContainerHighest(context);\
+        }\
+    }' "$path26"
+
+# 27) 当前 Hub 的“打开新的标签页”按钮由 HubColors 提供背景色。
+sed -i '/^            case HubColorScheme\.DEFAULT -> SemanticColorUtils\.getFilledButtonBgColor(context);$/c\
+            // Alice patch start 0037\
+            case HubColorScheme.DEFAULT ->\
+                    context.getColor(\
+                            org.chromium.components.browser_ui.styles.R.color\
+                                    .alice_tab_management_selected_surface);\
+            // Alice patch end 0037' "$path27"
+
+sed -i '/^    public @ColorInt int getSuggestionsDropdownBackgroundColor() {$/,/^    }$/c\
+    // Alice patch start 0037\
+    public @ColorInt int getSuggestionsDropdownBackgroundColor() {\
+        if ((mContext.getResources().getConfiguration().uiMode\
+                        \& Configuration.UI_MODE_NIGHT_MASK)\
+                != Configuration.UI_MODE_NIGHT_YES) {\
+            return SemanticColorUtils.getColorSurfaceContainerHighest(mContext);\
+        }\
+        return mCache.getColor(\
+                isIncognito()\
+                        ? R.color.omnibox_dropdown_bg_incognito\
+                        : R.color.omnibox_suggestion_dropdown_bg);\
+    }\
+    // Alice patch end 0037' "$path20"
+sed -i '/^    public @ColorInt int getScrolledOmniboxBackgroundColor() {$/,/^    }$/c\
+    // Alice patch start 0037\
+    public @ColorInt int getScrolledOmniboxBackgroundColor() {\
+        if ((mContext.getResources().getConfiguration().uiMode\
+                        \& Configuration.UI_MODE_NIGHT_MASK)\
+                != Configuration.UI_MODE_NIGHT_YES) {\
+            return SemanticColorUtils.getColorSurfaceContainerHighest(mContext);\
+        }\
+        return mCache.getColor(\
+                isIncognito()\
+                        ? R.color.omnibox_scrolled_bg_incognito\
+                        : R.color.toolbar_text_box_bg_color);\
+    }\
+    // Alice patch end 0037' "$path20"
+

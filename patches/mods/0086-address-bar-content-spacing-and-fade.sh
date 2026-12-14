@@ -5,6 +5,7 @@ set -e
 
 path1="chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarLayout.java"
 path2="chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBar.java"
+path3="chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarCoordinator.java"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0086' "$path1"; then
@@ -53,8 +54,13 @@ sed -i '/^    \/\* package \*\/ void updateStartPadding() {$/,/^    }$/c\
             setLocationBarStartPadding(aliceLayoutStartPadding);\
         }\
 \
+        boolean aliceIsSearchPage =\
+                mUrlBar.hasFocus()\
+                        || (mUrlCoordinator != null\
+                                && mUrlCoordinator.isInInputSession());\
         boolean aliceIsAddressBar =\
                 mLocationBarDataProvider != null\
+                        && !aliceIsSearchPage\
                         && !OmniboxUrlUtils.isNtpUrl(\
                                 mLocationBarDataProvider.getCurrentGurl());\
         int aliceStartPadding =\
@@ -111,3 +117,12 @@ sed -i '/^        return super\.onTouchEvent(event);$/i\
         // Alice patch start 0086\
         if (!isFocused() \&\& action == MotionEvent.ACTION_MOVE) return true;\
         // Alice patch end 0086' "$path2"
+
+# 搜索页以输入会话为生命周期，收起键盘后仍保持禁用。
+sed -i '/^    public boolean isTextWrapped() {$/i\
+    // Alice patch start 0086\
+    /* package */ boolean isInInputSession() {\
+        return mMediator.isInInputSession();\
+    }\
+    // Alice patch end 0086\
+' "$path3"
