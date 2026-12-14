@@ -187,6 +187,7 @@ sed -i '/^<resources xmlns:tools="http:\/\/schemas.android.com\/tools">$/a\
     <color name="alice_fixed_browser_background">#FFFFFF</color>\
     <color name="alice_fixed_browser_text">@color/baseline_neutral_10</color>\
     <color name="alice_fixed_browser_text_secondary">@color/baseline_neutral_40</color>\
+    <color name="alice_fixed_browser_text_highlight">#335E5E5E</color>\
     <color name="alice_tab_management_selected_surface">#F0F0F0</color>\
     <color name="alice_fixed_browser_primary">@color/alice_fixed_browser_surface_bright</color>\
     <color name="alice_fixed_browser_on_primary">@color/alice_fixed_browser_text</color>\
@@ -209,6 +210,7 @@ sed -i '/^<resources>$/a\
     <color name="alice_fixed_browser_background">#141414</color>\
     <color name="alice_fixed_browser_text">@color/baseline_neutral_90</color>\
     <color name="alice_fixed_browser_text_secondary">@color/baseline_neutral_70</color>\
+    <color name="alice_fixed_browser_text_highlight">#99ABABAB</color>\
     <color name="alice_tab_management_selected_surface">@color/alice_fixed_browser_surface_bright</color>\
     <color name="alice_fixed_browser_primary">@color/alice_fixed_browser_surface_bright</color>\
     <color name="alice_fixed_browser_on_primary">@color/alice_fixed_browser_text</color>\
@@ -372,6 +374,8 @@ sed -i '/^<org\.chromium\.chrome\.browser\.omnibox\.UrlBarApi26$/,/^    app:lead
     android:textAppearance="@style/TextAppearance.SearchBoxText"\
     android:hint="@string/omnibox_empty_hint"\
     android:textAlignment="viewStart"\
+    android:textColorHighlight="@color/alice_fixed_browser_text_highlight"\
+    android:autofilledHighlight="@color/alice_fixed_browser_text_highlight"\
     android:importantForAutofill="no"\
     android:textCursorDrawable="@drawable/text_cursor_lowend"\
     app:layout_constraintStart_toEndOf="@id/location_bar_status"\
@@ -476,6 +480,21 @@ sed -i '/^    private static void updateCursorAndSelectHandleColor(UrlBar view, 
         textSelectHandle.mutate().setTint(handleColor);\
         textSelectHandleLeft.mutate().setTint(handleColor);\
         textSelectHandleRight.mutate().setTint(handleColor);\
+        // Alice patch end 0037\
+    }' "$path25"
+
+# 25) 搜索框被选择文本背景使用固定次文本颜色。
+sed -i '/^    private static void updateHighlightColor(UrlBar view, boolean useIncognitoColors) {$/,/^    }$/c\
+    private static void updateHighlightColor(UrlBar view, boolean useIncognitoColors) {\
+        // Alice patch start 0037\
+        int highlightColor =\
+                useIncognitoColors\
+                        ? view.getContext().getColor(R.color.text_highlight_color_incognito)\
+                        : view.getContext()\
+                                .getColor(\
+                                        org.chromium.components.browser_ui.styles.R.color\
+                                                .alice_fixed_browser_text_highlight);\
+        view.setHighlightColor(highlightColor);\
         // Alice patch end 0037\
     }' "$path25"
 
