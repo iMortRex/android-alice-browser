@@ -28,10 +28,10 @@ import android.graphics.Color;\
 sed -i '/^    private static final int MAX_ATTACHED_RIGHT_CARDS = 3;$/a\
     // Alice patch start 0101\
     /** 浅色模式最左侧卡片向黑色混合的最大比例。 */\
-    private static final float CARD_TONE_DARKEN_STRENGTH = 0.16f;\
+    private static final float CARD_TONE_DARKEN_STRENGTH = 0.14f;\
 \
     /** 深色模式最右侧卡片向白色混合的最大比例。 */\
-    private static final float CARD_TONE_LIGHTEN_SHIFT = 0.18f;\
+    private static final float CARD_TONE_LIGHTEN_SHIFT = 0.16f;\
 \
     /** 焦点左侧最多参与两张、右侧最多参与一张可见卡片。 */\
     private static final float CARD_TONE_MAX_LEFT_SPAN = 2f;\
