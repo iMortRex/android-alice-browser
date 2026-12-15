@@ -23,6 +23,7 @@ APPLY=0
 REVERT_ALL=0
 LIST_ONLY=0
 KEEP_TEMP=0
+ASSUME_YES=0
 SELECTORS=()
 
 usage() {
@@ -50,6 +51,7 @@ usage() {
   --base-archive <tar>         对 Git 中不存在的原始文件提供 tar 基准
   --work-root <dir>            Chromium 工作树；默认 chromium/src
   --backup-dir <dir>           修改前备份目录；必须不存在或为空
+  -y, --yes                    自动接受检测到的依赖补丁
   --keep-temp                  保留临时构建目录以便排查
   -h, --help                   显示帮助
 
@@ -58,7 +60,7 @@ usage() {
   - 只处理目标补丁确实发生变化的文件。
   - 依赖冲突、三方合并冲突或非普通文件都只报告，不覆盖。
   - 补丁新增的文件会移入备份目录，不直接删除。
-  - 如果剩余补丁注释中引用了目标编号，会给出依赖提示。
+  - 自动找出依赖目标补丁的补丁，列出完整闭包并询问是否继续。
 EOF
 }
 
@@ -119,6 +121,10 @@ while (($#)); do
             ;;
         --keep-temp)
             KEEP_TEMP=1
+            shift
+            ;;
+        -y|--yes)
+            ASSUME_YES=1
             shift
             ;;
         -h|--help)
@@ -235,39 +241,6 @@ else
     target_patches=("${enabled_patches[@]}")
 fi
 
-declare -a remaining_patches=()
-for patch in "${enabled_patches[@]}"; do
-    [[ -n ${is_target[$patch]+x} ]] || remaining_patches+=("$patch")
-done
-
-print_dependency_warnings() {
-    local target id candidate candidate_id
-    local -a referenced_by=()
-
-    for target in "${target_patches[@]}"; do
-        id=${target##*/}
-        id=${id%%-*}
-        referenced_by=()
-
-        for candidate in "${remaining_patches[@]}"; do
-            if grep -Eq "(^|[^0-9])${id}([^0-9]|$)" "$candidate"; then
-                candidate_id=${candidate##*/}
-                candidate_id=${candidate_id%%-*}
-                referenced_by+=("$candidate_id")
-            fi
-        done
-
-        if (( ${#referenced_by[@]} > 0 )); then
-            printf '注意: 剩余补丁引用目标 %s，可能依赖它: %s\n' \
-                "$id" "${referenced_by[*]}" >&2
-        fi
-    done
-}
-
-if ((!REVERT_ALL)); then
-    print_dependency_warnings
-fi
-
 validate_relative_path() {
     local rel=$1
 
@@ -382,9 +355,9 @@ materialize_archive_file() {
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/alice-revert.XXXXXX")
 BASE_TREE="$TMP_ROOT/base"
 ALL_TREE="$TMP_ROOT/all"
-TARGET_TREE="$TMP_ROOT/target"
+TARGET_TREE=""
 PLAN_TREE="$TMP_ROOT/plan"
-mkdir -p -- "$BASE_TREE" "$ALL_TREE" "$TARGET_TREE" "$PLAN_TREE"
+mkdir -p -- "$BASE_TREE" "$ALL_TREE" "$PLAN_TREE"
 
 cleanup() {
     local status=$?
@@ -421,11 +394,18 @@ copy_tree() {
     cp -a -- "$source"/. "$dest"/
 }
 
+LAST_FAILED_PATCH=""
+LAST_FAILED_CODE=0
+REPLAY_QUIET=0
+
 replay_patches() {
     local tree=$1
     shift
     local patch
     local code
+
+    LAST_FAILED_PATCH=""
+    LAST_FAILED_CODE=0
 
     for patch in "$@"; do
         set +e
@@ -439,13 +419,21 @@ replay_patches() {
             0)
                 ;;
             100)
-                printf '错误: 干净重放时补丁报告已应用: %s\n' \
-                    "${patch##*/}" >&2
+                LAST_FAILED_PATCH=$patch
+                LAST_FAILED_CODE=100
+                if ((!REPLAY_QUIET)); then
+                    printf '错误: 干净重放时补丁报告已应用: %s\n' \
+                        "${patch##*/}" >&2
+                fi
                 return 1
                 ;;
             *)
-                printf '错误: 重放补丁失败（exit=%s）: %s\n' \
-                    "$code" "${patch##*/}" >&2
+                LAST_FAILED_PATCH=$patch
+                LAST_FAILED_CODE=$code
+                if ((!REPLAY_QUIET)); then
+                    printf '错误: 重放补丁失败（exit=%s）: %s\n' \
+                        "$code" "${patch##*/}" >&2
+                fi
                 return 1
                 ;;
         esac
@@ -456,18 +444,6 @@ copy_tree "$BASE_TREE" "$ALL_TREE"
 printf '重建完整补丁状态（%d 个补丁）...\n' "${#enabled_patches[@]}"
 if ! replay_patches "$ALL_TREE" "${enabled_patches[@]}"; then
     die "无法从基准源码重建完整状态；未修改工作区"
-fi
-
-if ((REVERT_ALL)); then
-    copy_tree "$BASE_TREE" "$TARGET_TREE"
-else
-    copy_tree "$BASE_TREE" "$TARGET_TREE"
-    printf '重建目标状态（排除 %d 个补丁）...\n' "${#target_patches[@]}"
-    if (( ${#remaining_patches[@]} > 0 )); then
-        if ! replay_patches "$TARGET_TREE" "${remaining_patches[@]}"; then
-            die "排除目标补丁后无法重放其余补丁；可能存在依赖冲突，未修改工作区"
-        fi
-    fi
 fi
 
 declare -A candidate_paths=()
@@ -483,6 +459,238 @@ collect_tree_paths() {
     done < <(find "$tree" \( -type f -o -type l \) -print0)
 }
 
+patch_id() {
+    local id=${1##*/}
+    printf '%s\n' "${id%%-*}"
+}
+
+patch_number() {
+    local id
+
+    id=$(patch_id "$1")
+    if [[ "$id" =~ ^[0-9]+$ ]]; then
+        printf '%d\n' "$((10#$id))"
+    else
+        printf '0\n'
+    fi
+}
+
+extract_source_symbols() {
+    local file=$1
+
+    LC_ALL=C tr -cs 'A-Za-z0-9_' '\n' <"$file" |
+        awk 'length($0) >= 8 && $0 ~ /Alice/ { print }' |
+        sort -u
+}
+
+declare -a remaining_patches=()
+declare -A dependency_reason=()
+dependency_added_count=0
+
+rebuild_remaining_patches() {
+    local patch
+
+    remaining_patches=()
+    for patch in "${enabled_patches[@]}"; do
+        [[ -n ${is_target[$patch]+x} ]] || remaining_patches+=("$patch")
+    done
+}
+
+add_dependency() {
+    local candidate=$1
+    local reason=$2
+
+    if [[ -n ${is_target[$candidate]+x} ]]; then
+        return 1
+    fi
+
+    target_patches+=("$candidate")
+    is_target["$candidate"]=1
+    dependency_reason["$candidate"]=$reason
+    ((dependency_added_count += 1))
+    printf '检测到依赖补丁: %s（%s）\n' \
+        "$(patch_id "$candidate")" "$reason"
+}
+
+rebuild_target_state() {
+    local code
+
+    while true; do
+        rebuild_remaining_patches
+        TARGET_TREE=$(mktemp -d "$TMP_ROOT/target-state.XXXXXX")
+        copy_tree "$BASE_TREE" "$TARGET_TREE"
+        printf '重建目标状态（排除 %d 个补丁）...\n' \
+            "${#target_patches[@]}"
+
+        if (( ${#remaining_patches[@]} == 0 )); then
+            return 0
+        fi
+
+        REPLAY_QUIET=1
+        set +e
+        replay_patches "$TARGET_TREE" "${remaining_patches[@]}"
+        code=$?
+        set -e
+        REPLAY_QUIET=0
+
+        if ((code == 0)); then
+            return 0
+        fi
+        if ((LAST_FAILED_CODE == 100)); then
+            printf '错误: 排除补丁后重放时报告已应用: %s\n' \
+                "${LAST_FAILED_PATCH##*/}" >&2
+            return 1
+        fi
+
+        if ! add_dependency \
+                "$LAST_FAILED_PATCH" \
+                "排除当前补丁集合后无法继续重放"; then
+            return 1
+        fi
+    done
+}
+
+declare -A removed_symbols=()
+declare -a removed_symbol_list=()
+
+collect_removed_symbols() {
+    local rel all_file target_file symbol
+    local -a changed_paths=()
+
+    candidate_paths=()
+    collect_tree_paths "$ALL_TREE"
+    collect_tree_paths "$TARGET_TREE"
+    mapfile -d '' changed_paths < <(
+        printf '%s\0' "${!candidate_paths[@]}" | sort -z
+    )
+
+    removed_symbols=()
+    removed_symbol_list=()
+    for rel in "${changed_paths[@]}"; do
+        all_file="$ALL_TREE/$rel"
+        target_file="$TARGET_TREE/$rel"
+        [[ -f "$all_file" ]] || continue
+
+        if [[ -f "$target_file" ]]; then
+            while IFS= read -r symbol; do
+                [[ -n "$symbol" ]] && removed_symbols["$symbol"]=1
+            done < <(
+                comm -23 \
+                    <(extract_source_symbols "$all_file") \
+                    <(extract_source_symbols "$target_file")
+            )
+        else
+            while IFS= read -r symbol; do
+                [[ -n "$symbol" ]] && removed_symbols["$symbol"]=1
+            done < <(extract_source_symbols "$all_file")
+        fi
+    done
+
+    if (( ${#removed_symbols[@]} > 0 )); then
+        mapfile -t removed_symbol_list < <(
+            printf '%s\n' "${!removed_symbols[@]}" | sort
+        )
+    fi
+}
+
+if ((REVERT_ALL)); then
+    TARGET_TREE=$(mktemp -d "$TMP_ROOT/target-state.XXXXXX")
+    copy_tree "$BASE_TREE" "$TARGET_TREE"
+else
+    if ! rebuild_target_state; then
+        die "无法重建排除目标补丁后的状态；未修改工作区"
+    fi
+
+    while true; do
+        new_dependency=0
+        minimum_target_num=999999
+        hit=""
+
+        collect_removed_symbols
+        rebuild_remaining_patches
+
+        for target in "${target_patches[@]}"; do
+            target_num=$(patch_number "$target")
+            if ((target_num < minimum_target_num)); then
+                minimum_target_num=$target_num
+            fi
+        done
+
+        for candidate in "${remaining_patches[@]}"; do
+            candidate_num=$(patch_number "$candidate")
+            if ((candidate_num <= minimum_target_num)); then
+                continue
+            fi
+
+            hit=""
+            for target in "${target_patches[@]}"; do
+                target_id=$(patch_id "$target")
+                if grep -Eq "(^|[^0-9])${target_id}([^0-9]|$)" "$candidate"; then
+                    hit="引用目标编号 ${target_id}"
+                    break
+                fi
+            done
+
+            if [[ -z "$hit" ]]; then
+                content=$(<"$candidate")
+                for symbol in "${removed_symbol_list[@]}"; do
+                    if [[ "$content" == *"$symbol"* ]]; then
+                        hit="引用将被移除的符号 ${symbol}"
+                        break
+                    fi
+                done
+            fi
+
+            if [[ -n "$hit" ]] &&
+                    add_dependency "$candidate" "$hit"; then
+                new_dependency=1
+            fi
+        done
+
+        if ((!new_dependency)); then
+            break
+        fi
+        if ! rebuild_target_state; then
+            die "扩展依赖闭包后无法重建目标状态；未修改工作区"
+        fi
+    done
+
+    if ((dependency_added_count > 0)); then
+        printf '\n检测到需要同时回退的依赖补丁:\n'
+        mapfile -t target_patches < <(
+            printf '%s\n' "${target_patches[@]}" | sort
+        )
+        for target in "${target_patches[@]}"; do
+            if [[ -n ${dependency_reason[$target]+x} ]]; then
+                printf '  %s  %s\n' \
+                    "$(patch_id "$target")" "${dependency_reason[$target]}"
+            fi
+        done
+        printf '最终回退集合:'
+        for target in "${target_patches[@]}"; do
+            printf ' %s' "$(patch_id "$target")"
+        done
+        printf '\n'
+
+        if ((!ASSUME_YES)); then
+            if [[ ! -t 0 ]]; then
+                die "检测到额外依赖；请在终端确认，或添加 --yes 自动接受"
+            fi
+            printf '是否按这个完整集合继续? [y/N] '
+            IFS= read -r answer
+            case "${answer,,}" in
+                y|yes)
+                    ;;
+                *)
+                    printf '已取消，未修改任何文件。\n'
+                    exit 0
+                    ;;
+            esac
+        fi
+    fi
+fi
+
+candidate_paths=()
 collect_tree_paths "$ALL_TREE"
 collect_tree_paths "$TARGET_TREE"
 
