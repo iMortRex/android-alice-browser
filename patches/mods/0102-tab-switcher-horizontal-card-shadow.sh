@@ -457,7 +457,7 @@ sed -i '/^                child\.setTranslationX(exitTranslation \* reverseProgr
                 // Alice patch end 0102
 ' "$path1"
 
-# 预览层接管右侧卡片阴影时，RecyclerView 跳过同一张卡片，避免两层叠加。
+# 预览层在缩略图上方补画右侧卡片阴影；RecyclerView 仍负责卡片轮廓内的层叠阴影。
 sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/i\
     // Alice patch start 0102\
     private static @Nullable View findCardRoot(@Nullable View cardView) {\
@@ -468,17 +468,6 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
             child = parent instanceof View ? (View) parent : null;\
         }\
         return null;\
-    }\
-\
-    private static boolean isCardShadowDrawnByPreview(View cardRoot) {\
-        final @Nullable List<?> previewCards =\
-                HubAnimationConstants.getAliceCardShadowPreviewCards();\
-        if (previewCards == null) return false;\
-        for (Object previewCard : previewCards) {\
-            if (previewCard instanceof View view\
-                    && findCardRoot(view) == cardRoot) return true;\
-        }\
-        return false;\
     }\
 \
     private static void prepareCardShadowLayer(RecyclerView recyclerView) {\
@@ -811,8 +800,7 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
             RecyclerView parent,\
             View cardRoot,\
             Path cardClipPath) {\
-        if (!shouldDrawCardShadow(cardRoot)\
-                || isCardShadowDrawnByPreview(cardRoot)) return;\
+        if (!shouldDrawCardShadow(cardRoot)) return;\
         final @Nullable Bitmap bitmap = getCardShadowBitmap(parent, cardRoot);\
         if (bitmap == null) return;\
         final float scaleX = cardRoot.getScaleX();\
