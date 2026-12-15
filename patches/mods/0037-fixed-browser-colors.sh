@@ -73,6 +73,9 @@ path28="chrome/browser/download/internal/android/java/src/org/chromium/chrome/br
 # 下载完成条目的文件图标背景
 path29="chrome/browser/download/internal/android/java/src/org/chromium/chrome/browser/download/home/list/holder/GenericViewHolder.java"
 
+# 普通网页下拉刷新图标
+path30="chrome/android/java/src/org/chromium/chrome/browser/SwipeRefreshHandler.java"
+
 # 检测是否已应用
 if grep -q 'Alice patch start 0037' "$path1"; then
     exit 100
@@ -638,4 +641,16 @@ sed -i '/^    public @ColorInt int getScrolledOmniboxBackgroundColor() {$/,/^   
                         : R.color.toolbar_text_box_bg_color);\
     }\
     // Alice patch end 0037' "$path20"
+
+# 30) 普通网页下拉刷新图标使用固定次文本色，隐身模式保持原配色。
+sed -i '/^        final @ColorInt int iconColor =$/,/^        mSwipeRefreshLayout\.setColorSchemeColors(iconColor);$/c\
+        // Alice patch start 0037\
+        final @ColorInt int iconColor =\
+                incognitoBranded\
+                        ? context.getColor(R.color.default_icon_color_blue_light)\
+                        : context.getColor(\
+                                org.chromium.components.browser_ui.styles.R.color\
+                                        .alice_fixed_browser_text_secondary);\
+        mSwipeRefreshLayout.setColorSchemeColors(iconColor);\
+        // Alice patch end 0037' "$path30"
 

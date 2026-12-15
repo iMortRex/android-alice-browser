@@ -1382,6 +1382,7 @@ public final class AliceTabStackHelper {
             mDidInitialLayout = true;
 
             fillVisible(recycler, itemCount, cardWidthPx, cardHeightPx);
+            mChildDrawingOrder = new int[0];
             if (mSwipeVirtualTargetActive
                     && mSwipeFillAnimator == null
                     && mSwipeFillProgress >= 0.999f) {
@@ -1902,7 +1903,12 @@ public final class AliceTabStackHelper {
             for (int i = 0; i < getChildCount(); i++) {
                 View child = getChildAt(i);
                 if (child == null) continue;
-                child.setTranslationZ(0f);
+                final int position = getPosition(child);
+                final float targetZ =
+                        position == RecyclerView.NO_POSITION ? 0f : position * 0.001f;
+                if (Math.abs(child.getTranslationZ() - targetZ) > 0.0001f) {
+                    child.setTranslationZ(targetZ);
+                }
             }
             mRecyclerView.requestLayout();
         }
@@ -1927,6 +1933,8 @@ public final class AliceTabStackHelper {
                 clearReorderLayerState();
                 return;
             }
+            // 松手当帧解除拖拽卡片的额外 Z 层级；收缩动画只负责位置。
+            clearReorderLayerState();
             animateReorderExpansion(0f);
         }
 
@@ -1972,7 +1980,6 @@ public final class AliceTabStackHelper {
         }
 
         int getChildDrawingOrder(int childCount, int drawingIndex) {
-            if (!mStackDragActive) return drawingIndex;
             if (drawingIndex <= 0 || mChildDrawingOrder.length != childCount) {
                 rebuildChildDrawingOrder(childCount);
             }
@@ -1980,6 +1987,8 @@ public final class AliceTabStackHelper {
         }
 
         private int getChildDrawingRank(View child) {
+            // 被拖卡片始终最后绘制，拖到左侧时也不能被原来的右侧卡片盖住。
+            if (child == mReorderSelectedView) return Integer.MAX_VALUE;
             int position = getPosition(child);
             return position == RecyclerView.NO_POSITION ? Integer.MAX_VALUE - 1 : position;
         }
@@ -3320,7 +3329,11 @@ public final class AliceTabStackHelper {
                 if (!isTapAnimating(child)) {
                     applyLayoutChildTransform(child, effectiveDistance);
                 }
-                final float targetZ = mStackDragActive ? position * 0.001f : 0f;
+                // 直接用当前 adapter 位置建立 Z 层级；拖拽中额外抬高，
+                // 松手时由 setStackDragActive 立即恢复当前位置的层级。
+                final float targetZ =
+                        position * 0.001f
+                                + (child == mReorderSelectedView ? 1f : 0f);
                 if (Math.abs(child.getTranslationZ() - targetZ) > 0.0001f) {
                     child.setTranslationZ(targetZ);
                 }
