@@ -2,6 +2,7 @@
 # 标签管理页横向牌堆：为每张卡片添加柔和的圆角阴影。
 # 依赖 0036-tab-switcher-horizontal.sh。
 # 预览层按卡片圆角挖空，并在预览图上方只绘制一层圆角阴影。
+# 卡片外阴影按最大透明度合并成一层，避免多张卡片的阴影互相叠加。
 
 set -e
 
@@ -23,9 +24,13 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../../alice-patch-transaction.sh"
 sed -i '/^import android\.graphics\.Rect;$/i\
 // Alice patch start 0102\
 import android.graphics.Bitmap;\
+import android.graphics.BlendMode;\
 import android.graphics.Canvas;\
+import android.graphics.ColorMatrix;\
+import android.graphics.ColorMatrixColorFilter;\
 import android.graphics.Matrix;\
 import android.graphics.Paint;\
+import android.graphics.Path;\
 import android.graphics.PorterDuff;\
 import android.graphics.PorterDuffXfermode;\
 // Alice patch end 0102
@@ -34,7 +39,14 @@ import android.graphics.PorterDuffXfermode;\
 sed -i '/^import android\.content\.Context;$/a\
 // Alice patch start 0102\
 import android.graphics.Canvas;\
+import android.graphics.Path;\
 // Alice patch end 0102
+' "$path2"
+
+sed -i '/^    private boolean mBlockTouchInput;$/a\
+    // Alice patch start 0102\
+    private final Path mAliceCardShadowUnionPath = new Path();\
+    // Alice patch end 0102
 ' "$path2"
 
 # hub 目标通过标准 JDK 回调转发阴影操作，避免跨模块嵌套类型依赖。
@@ -294,18 +306,21 @@ sed -i '/^        canvas\.restoreToCount(saveCount);$/a\
 
 sed -i '/^    protected void onLayout(boolean changed, int l, int t, int r, int b) {$/i\
     // Alice patch start 0102\
+    public void dispatchDraw(Canvas canvas) {\
+        AliceTabStackHelper.buildCardShadowClipPath(this, mAliceCardShadowUnionPath);\
+        AliceTabStackHelper.drawCardShadowBase(canvas, this);\
+        super.dispatchDraw(canvas);\
+    }\
+\
+    @Override\
     public boolean drawChild(Canvas canvas, View child, long drawingTime) {\
-        AliceTabStackHelper.drawCardShadow(canvas, this, child);\
+        AliceTabStackHelper.drawCardShadow(\
+                canvas, this, child, mAliceCardShadowUnionPath);\
         return super.drawChild(canvas, child, drawingTime);\
     }\
     // Alice patch end 0102\
 \
-' "$path2"
-
-sed -i '/^    protected void onLayout(boolean changed, int l, int t, int r, int b) {$/i\
-    // Alice patch start 0102\
     @Override\
-    // Alice patch end 0102\
 ' "$path2"
 
 sed -i '/^import android\.graphics\.Rect;$/a\
@@ -339,7 +354,7 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
     private static final float ALICE_CARD_SHADOW_RADIUS_DP = 54f;\
     private static final float ALICE_CARD_SHADOW_BITMAP_MARGIN_DP = 128f;\
     private static final int ALICE_CARD_SHADOW_ALPHA_PERCENT_LIGHT = 14;\
-    private static final int ALICE_CARD_SHADOW_ALPHA_PERCENT_DARK = 22;\
+    private static final int ALICE_CARD_SHADOW_ALPHA_PERCENT_DARK = 26;\
     private static final int[] ALICE_CARD_SHADOW_DITHER = {\
             0, 8, 2, 10,\
             12, 4, 14, 6,\
@@ -351,6 +366,12 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
                     Paint.ANTI_ALIAS_FLAG\
                             | Paint.DITHER_FLAG\
                             | Paint.FILTER_BITMAP_FLAG);\
+    private static final Paint sAliceCardShadowUnionPaint =\
+            createCardShadowUnionPaint();\
+    private static final Paint sAliceCardShadowCompositePaint =\
+            createCardShadowCompositePaint();\
+    private static final Path sAliceCardShadowLocalPath = new Path();\
+    private static final Matrix sAliceCardShadowCardMatrix = new Matrix();\
     private static @Nullable Bitmap sAliceCardShadowBitmap;\
     private static int sAliceCardShadowBitmapWidth;\
     private static int sAliceCardShadowBitmapHeight;\
@@ -366,6 +387,39 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
     static {\
         HubAnimationConstants.setAliceCardShadowPreviewDrawer(\
                 AliceTabStackHelper::drawCurrentPreviewCardShadows);\
+    }\
+\
+    private static Paint createCardShadowUnionPaint() {\
+        final Paint paint =\
+                new Paint(\
+                        Paint.ANTI_ALIAS_FLAG\
+                                | Paint.DITHER_FLAG\
+                                | Paint.FILTER_BITMAP_FLAG);\
+        paint.setColorFilter(\
+                new ColorMatrixColorFilter(\
+                        new ColorMatrix(\
+                                new float[] {\
+                                    0f, 0f, 0f, 1f, 0f,\
+                                    0f, 0f, 0f, 1f, 0f,\
+                                    0f, 0f, 0f, 1f, 0f,\
+                                    0f, 0f, 0f, 0f, 255f\
+                                })));\
+        paint.setBlendMode(BlendMode.LIGHTEN);\
+        return paint;\
+    }\
+\
+    private static Paint createCardShadowCompositePaint() {\
+        final Paint paint = new Paint();\
+        paint.setColorFilter(\
+                new ColorMatrixColorFilter(\
+                        new ColorMatrix(\
+                                new float[] {\
+                                    0f, 0f, 0f, 0f, 0f,\
+                                    0f, 0f, 0f, 0f, 0f,\
+                                    0f, 0f, 0f, 0f, 0f,\
+                                    1f, 0f, 0f, 0f, 0f\
+                                })));\
+        return paint;\
     }\
     // Alice patch end 0102
 ' "$path1"
@@ -619,6 +673,94 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
         return sAliceCardShadowBitmap;\
     }\
 \
+    private static void setCardToParentMatrix(View cardRoot, Matrix out) {\
+        final float scaleX = cardRoot.getScaleX();\
+        final float scaleY = cardRoot.getScaleY();\
+        final float pivotX = cardRoot.getPivotX();\
+        final float pivotY = cardRoot.getPivotY();\
+        out.setScale(scaleX, scaleY);\
+        out.postTranslate(\
+                cardRoot.getLeft()\
+                        + cardRoot.getTranslationX()\
+                        + pivotX * (1f - scaleX),\
+                cardRoot.getTop()\
+                        + cardRoot.getTranslationY()\
+                        + pivotY * (1f - scaleY));\
+    }\
+\
+    private static boolean appendCardShadowOutline(\
+            Path out,\
+            View resourceHost,\
+            View cardRoot,\
+            Matrix cardToHost) {\
+        @Nullable View contentView = cardRoot.findViewById(R.id.content_view);\
+        @Nullable View cardView = cardRoot.findViewById(R.id.card_view);\
+        if (contentView == null\
+                || cardView == null\
+                || cardView.getWidth() <= 0\
+                || cardView.getHeight() <= 0) {\
+            return false;\
+        }\
+        final float cornerRadiusPx =\
+                resourceHost.getResources().getDimension(R.dimen.tab_grid_card_bg_radius);\
+        final RectF bounds =\
+                new RectF(\
+                        contentView.getLeft() + cardView.getLeft(),\
+                        contentView.getTop() + cardView.getTop(),\
+                        contentView.getLeft() + cardView.getRight(),\
+                        contentView.getTop() + cardView.getBottom());\
+        sAliceCardShadowLocalPath.reset();\
+        sAliceCardShadowLocalPath.addRoundRect(\
+                bounds,\
+                cornerRadiusPx,\
+                cornerRadiusPx,\
+                Path.Direction.CW);\
+        sAliceCardShadowLocalPath.transform(cardToHost);\
+        out.addPath(sAliceCardShadowLocalPath);\
+        return true;\
+    }\
+\
+    public static void buildCardShadowClipPath(\
+            RecyclerView parent, Path out) {\
+        out.reset();\
+        if (!isStackLayout(parent)) return;\
+        for (int i = 0; i < parent.getChildCount(); i++) {\
+            final @Nullable View child = parent.getChildAt(i);\
+            if (child == null || !shouldDrawCardShadow(child)) continue;\
+            setCardToParentMatrix(child, sAliceCardShadowCardMatrix);\
+            appendCardShadowOutline(\
+                    out, parent, child, sAliceCardShadowCardMatrix);\
+        }\
+    }\
+\
+    public static void drawCardShadowBase(\
+            Canvas canvas, RecyclerView parent) {\
+        if (!isStackLayout(parent) || parent.getChildCount() == 0) return;\
+        // 先把所有卡片阴影按 alpha 最大值合成一层，再统一绘制到卡片下方。\
+        final int saveCount =\
+                canvas.saveLayer(null, sAliceCardShadowCompositePaint);\
+        canvas.drawColor(0xff000000, PorterDuff.Mode.SRC);\
+        for (int i = 0; i < parent.getChildCount(); i++) {\
+            final @Nullable View child = parent.getChildAt(i);\
+            if (child == null || !shouldDrawCardShadow(child)) continue;\
+            final @Nullable Bitmap bitmap = getCardShadowBitmap(parent, child);\
+            if (bitmap == null) continue;\
+            setCardToParentMatrix(child, sAliceCardShadowCardMatrix);\
+            final int cardSaveCount = canvas.save();\
+            canvas.concat(sAliceCardShadowCardMatrix);\
+            canvas.translate(\
+                    -sAliceCardShadowMarginPx,\
+                    -sAliceCardShadowMarginPx);\
+            canvas.drawBitmap(\
+                    bitmap,\
+                    0f,\
+                    0f,\
+                    sAliceCardShadowUnionPaint);\
+            canvas.restoreToCount(cardSaveCount);\
+        }\
+        canvas.restoreToCount(saveCount);\
+    }\
+\
     private static void drawCurrentPreviewCardShadows(\
             Canvas canvas, View preview) {\
         drawPreviewCardShadows(\
@@ -630,10 +772,14 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
     private static void drawPreviewCardShadows(\
             Canvas canvas, View preview, @Nullable List<?> cardViews) {\
         if (cardViews == null || cardViews.isEmpty()) return;\
+        // 预览动画中的右侧卡片同样只合成一层阴影，避免彼此叠加。\
         final Matrix previewToGlobal = new Matrix();\
         preview.transformMatrixToGlobal(previewToGlobal);\
         final Matrix globalToPreview = new Matrix();\
         if (!previewToGlobal.invert(globalToPreview)) return;\
+        final int layerSaveCount =\
+                canvas.saveLayer(null, sAliceCardShadowCompositePaint);\
+        canvas.drawColor(0xff000000, PorterDuff.Mode.SRC);\
         final Matrix cardToPreview = new Matrix();\
         for (Object previewCard : cardViews) {\
             if (!(previewCard instanceof View cardView)) continue;\
@@ -654,13 +800,17 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                     bitmap,\
                     0f,\
                     0f,\
-                    sAliceCardShadowBitmapPaint);\
+                    sAliceCardShadowUnionPaint);\
             canvas.restoreToCount(saveCount);\
         }\
+        canvas.restoreToCount(layerSaveCount);\
     }\
 \
     public static void drawCardShadow(\
-            Canvas canvas, RecyclerView parent, View cardRoot) {\
+            Canvas canvas,\
+            RecyclerView parent,\
+            View cardRoot,\
+            Path cardClipPath) {\
         if (!shouldDrawCardShadow(cardRoot)\
                 || isCardShadowDrawnByPreview(cardRoot)) return;\
         final @Nullable Bitmap bitmap = getCardShadowBitmap(parent, cardRoot);\
@@ -685,6 +835,8 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
         final float bitmapLeft = screenLeft - (marginPx + localLeft) * scaleX;\
         final float bitmapTop = screenTop - (marginPx + localTop) * scaleY;\
         final int saveCount = canvas.save();\
+        // 逐卡阴影只允许覆盖其他卡片轮廓，卡片外统一使用合并后的底层阴影。\
+        if (!cardClipPath.isEmpty()) canvas.clipPath(cardClipPath);\
         canvas.translate(bitmapLeft, bitmapTop);\
         canvas.scale(scaleX, scaleY);\
         canvas.drawBitmap(\

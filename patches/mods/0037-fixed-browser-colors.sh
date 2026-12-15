@@ -512,7 +512,7 @@ sed -i '/^    public static @ColorInt int getCardViewBackgroundColor($/,/^    }$
                     ? ContextCompat.getColor(context, R.color.incognito_tab_bg_selected_color)\
                     : context.getColor(\
                             org.chromium.components.browser_ui.styles.R.color\
-                                    .alice_tab_management_selected_surface);\
+                                    .alice_fixed_browser_surface_bright);\
             // Alice patch end 0037\
         } else {\
             if (colorId != null) {\
@@ -524,7 +524,7 @@ sed -i '/^    public static @ColorInt int getCardViewBackgroundColor($/,/^    }$
                             context, R.color.gm3_baseline_surface_container_highest_dark)\
                     : context.getColor(\
                             org.chromium.components.browser_ui.styles.R.color\
-                                    .alice_tab_management_selected_surface);\
+                                    .alice_fixed_browser_surface_bright);\
             // Alice patch end 0037\
         }\
     }' "$path26"
