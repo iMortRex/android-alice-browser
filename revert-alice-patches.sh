@@ -409,10 +409,17 @@ replay_patches() {
 
     for patch in "$@"; do
         set +e
-        (
-            cd -- "$tree"
-            bash "$patch"
-        )
+        if ((REPLAY_QUIET)); then
+            (
+                cd -- "$tree"
+                bash "$patch"
+            ) >/dev/null 2>&1
+        else
+            (
+                cd -- "$tree"
+                bash "$patch"
+            )
+        fi
         code=$?
         set -e
         case "$code" in

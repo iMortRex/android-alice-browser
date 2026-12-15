@@ -2,7 +2,7 @@
 # 标签管理页横向牌堆：为每张卡片添加柔和的圆角阴影。
 # 依赖 0036-tab-switcher-horizontal.sh。
 # 列表外阴影在 Android 13+ 用 GPU shader 取最大透明度并裁到卡片之外，旧系统回退到离屏层；
-# 右卡阴影只画到紧邻左卡的露出区域。
+# 右卡阴影裁到所有已绘制左卡的并集，并排除当前卡，使上滑时仍能覆盖露出的其他左卡。
 # 预览层只补画紧邻右卡的一张圆角阴影，不再额外创建离屏层。
 
 set -e
@@ -48,7 +48,7 @@ import android.graphics.Path;\
 
 sed -i '/^    private boolean mBlockTouchInput;$/a\
     // Alice patch start 0102\
-    private Path mAliceCardShadowPreviousCardPath = new Path();\
+    private Path mAliceCardShadowLeftCardsPath = new Path();\
     private Path mAliceCardShadowCurrentCardPath = new Path();\
     // Alice patch end 0102
 ' "$path2"
@@ -440,13 +440,13 @@ sed -i '/^    protected void onDraw(Canvas canvas) {$/,/^    }$/c\
 sed -i '/^    protected void onLayout(boolean changed, int l, int t, int r, int b) {$/i\
     // Alice patch start 0102\
     public void dispatchDraw(Canvas canvas) {\
-        mAliceCardShadowPreviousCardPath.reset();\
+        mAliceCardShadowLeftCardsPath.reset();\
         mAliceCardShadowCurrentCardPath.reset();\
         AliceTabStackHelper.drawCardShadowBase(canvas, this);\
         try {\
             super.dispatchDraw(canvas);\
         } finally {\
-            mAliceCardShadowPreviousCardPath.reset();\
+            mAliceCardShadowLeftCardsPath.reset();\
             mAliceCardShadowCurrentCardPath.reset();\
         }\
     }\
@@ -461,14 +461,13 @@ sed -i '/^    protected void onLayout(boolean changed, int l, int t, int r, int 
                     canvas,\
                     this,\
                     child,\
-                    mAliceCardShadowPreviousCardPath,\
+                    mAliceCardShadowLeftCardsPath,\
                     mAliceCardShadowCurrentCardPath);\
         }\
         final boolean drawn = super.drawChild(canvas, child, drawingTime);\
         if (hasCurrent) {\
-            final Path previous = mAliceCardShadowPreviousCardPath;\
-            mAliceCardShadowPreviousCardPath = mAliceCardShadowCurrentCardPath;\
-            mAliceCardShadowCurrentCardPath = previous;\
+            mAliceCardShadowLeftCardsPath.addPath(\
+                    mAliceCardShadowCurrentCardPath);\
         }\
         mAliceCardShadowCurrentCardPath.reset();\
         return drawn;\
@@ -1327,9 +1326,9 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
             Canvas canvas,\
             RecyclerView parent,\
             View cardRoot,\
-            Path leftCardPath,\
+            Path leftCardsPath,\
             Path currentCardPath) {\
-        if (!shouldDrawCardShadow(cardRoot) || leftCardPath.isEmpty()) return;\
+        if (!shouldDrawCardShadow(cardRoot) || leftCardsPath.isEmpty()) return;\
         final @Nullable Bitmap bitmap = getCardShadowBitmap(parent, cardRoot);\
         if (bitmap == null) return;\
         final float scaleX = cardRoot.getScaleX();\
@@ -1364,7 +1363,7 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                 || bitmapTop >= sAliceCardShadowScratchClip.bottom) {\
             return;\
         }\
-        leftCardPath.computeBounds(sAliceCardShadowScratchRect, true);\
+        leftCardsPath.computeBounds(sAliceCardShadowScratchRect, true);\
         if (bitmapRight <= sAliceCardShadowScratchRect.left\
                 || bitmapLeft >= sAliceCardShadowScratchRect.right\
                 || bitmapBottom <= sAliceCardShadowScratchRect.top\
@@ -1372,7 +1371,7 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
             return;\
         }\
         final int saveCount = canvas.save();\
-        canvas.clipPath(leftCardPath);\
+        canvas.clipPath(leftCardsPath);\
         if (!currentCardPath.isEmpty()) canvas.clipOutPath(currentCardPath);\
         canvas.translate(bitmapLeft, bitmapTop);\
         canvas.scale(drawScaleX, drawScaleY);\

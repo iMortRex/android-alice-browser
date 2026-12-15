@@ -76,6 +76,12 @@ path29="chrome/browser/download/internal/android/java/src/org/chromium/chrome/br
 # 普通网页下拉刷新图标
 path30="chrome/android/java/src/org/chromium/chrome/browser/SwipeRefreshHandler.java"
 
+# 翻译消息右侧加载圆圈的非激活轨道
+path31="components/messages/android/internal/java/res/layout/message_banner_view.xml"
+
+# 网页加载进度条
+path32="chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarProgressBar.java"
+
 # 检测是否已应用
 if grep -q 'Alice patch start 0037' "$path1"; then
     exit 100
@@ -309,12 +315,12 @@ sed -i '/^    <RadioButton$/,/^        android:layout_marginStart="@dimen\/rich_
         android:layout_marginStart="@dimen/rich_radio_button_radio_button_margin_start"/>\
     <!-- Alice patch end 0037 -->' "$path16"
 
-# 17) 翻译、下载等消息气泡统一使用固定 highest 表层色。
+# 17) 翻译、下载等消息气泡浅色使用固定 bright 表层色，深色使用 highest。
 sed -i 's|^            <solid android:color="@color/dialog_bg_color_baseline"/>$|            <!-- Alice patch start 0037 -->\
-            <solid android:color="@color/alice_fixed_browser_surface_highest"/>\
+            <solid android:color="@color/alice_fixed_browser_surface_bright"/>\
             <!-- Alice patch end 0037 -->|' "$path17"
 
-# 18) 消息气泡直接使用固定的 highest 圆角背景，不再依赖 XML 或资源名解析。
+# 18) 消息气泡直接使用固定的圆角背景，浅色 bright、深色 highest。
 sed -i '/^import android\.content\.res\.ColorStateList;$/a\
 // Alice patch start 0037\
 import android.content.res.Configuration;\
@@ -333,7 +339,7 @@ sed -i '/^        int radius = getResources()\.getDimensionPixelOffset(R\.dimen\
                                         \& Configuration.UI_MODE_NIGHT_MASK)\
                                 == Configuration.UI_MODE_NIGHT_YES\
                         ? 0xFF2D2D2D\
-                        : 0xFFE7E7E7);\
+                        : 0xFFFFFFFF);\
         aliceMessageSurface.setCornerRadius(\
                 getResources().getDimension(R.dimen.message_banner_radius));\
         mMessageBanner.setBackground(aliceMessageSurface);\
@@ -653,4 +659,40 @@ sed -i '/^        final @ColorInt int iconColor =$/,/^        mSwipeRefreshLayou
                                         .alice_fixed_browser_text_secondary);\
         mSwipeRefreshLayout.setColorSchemeColors(iconColor);\
         // Alice patch end 0037' "$path30"
+
+# 31) 翻译消息右侧加载圆圈的指定颜色使用固定 high 表层色。
+sed -i '/^            <com\.google\.android\.material\.progressindicator\.CircularProgressIndicator$/,/^                app:trackThickness="@dimen\/message_progress_indicator_thickness" \/>$/c\
+            <!-- Alice patch start 0037 -->\
+            <com.google.android.material.progressindicator.CircularProgressIndicator\
+                android:id="@+id/message_primary_progress_indicator"\
+                android:layout_width="@dimen/message_progress_indicator_size"\
+                android:layout_height="wrap_content"\
+                android:layout_gravity="center"\
+                android:indeterminate="true"\
+                android:visibility="gone"\
+                app:indicatorSize="@dimen/message_progress_indicator_size"\
+                app:trackThickness="@dimen/message_progress_indicator_thickness"\
+                app:indicatorColor="@color/alice_fixed_browser_surface_high" />\
+            <!-- Alice patch end 0037 -->' "$path31"
+
+# 32) 普通网页加载进度条统一使用固定背景与前景颜色。
+sed -i '/^        mThemeColor = color;$/a\
+        // Alice patch start 0037\
+        if (!isIncognito) {\
+            setForegroundColor(\
+                    getContext()\
+                            .getColor(\
+                                    org.chromium.components.browser_ui.styles.R.color\
+                                            .alice_fixed_browser_surface_bright));\
+            setBackgroundColor(\
+                    getContext()\
+                            .getColor(\
+                                    org.chromium.components.browser_ui.styles.R.color\
+                                            .alice_fixed_browser_surface_high));\
+            if (ChromeFeatureList.sAndroidProgressBarVisualUpdate.isEnabled()) {\
+                setProgressGapBackgroundColor(color);\
+            }\
+            return;\
+        }\
+        // Alice patch end 0037' "$path32"
 
