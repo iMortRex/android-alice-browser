@@ -67,6 +67,12 @@ path26="chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_u
 # Hub 工具栏中的真实新建标签按钮背景色
 path27="chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubColors.java"
 
+# 下载页继续/暂停按钮的图标着色
+path28="chrome/browser/download/internal/android/java/src/org/chromium/chrome/browser/download/home/list/view/CircularProgressView.java"
+
+# 下载完成条目的文件图标背景
+path29="chrome/browser/download/internal/android/java/src/org/chromium/chrome/browser/download/home/list/holder/GenericViewHolder.java"
+
 # 检测是否已应用
 if grep -q 'Alice patch start 0037' "$path1"; then
     exit 100
@@ -537,6 +543,72 @@ sed -i '/^            case HubColorScheme\.DEFAULT -> SemanticColorUtils\.getFil
                             org.chromium.components.browser_ui.styles.R.color\
                                     .alice_tab_management_selected_surface);\
             // Alice patch end 0037' "$path27"
+
+# 28) 下载页只在继续/暂停状态使用固定次要文本色，其他按钮状态保持原色。
+sed -i '/^import android\.content\.Context;$/a\
+// Alice patch start 0037\
+import android.content.res.ColorStateList;\
+// Alice patch end 0037' "$path28"
+
+sed -i '/^    private static final int MAX_LEVEL = 10000;$/a\
+    // Alice patch start 0037\
+    private @Nullable ColorStateList mAliceDefaultImageTintList;\
+    private @Nullable ColorStateList mAliceDefaultBackgroundTintList;\
+    // Alice patch end 0037' "$path28"
+
+sed -i '/^        super(context, attrs);$/a\
+        // Alice patch start 0037\
+        mAliceDefaultImageTintList = getImageTintList();\
+        mAliceDefaultBackgroundTintList = getBackgroundTintList();\
+        // Alice patch end 0037' "$path28"
+
+sed -i '/^        if (types != null) types\.recycle();$/a\
+        // Alice patch start 0037\
+        int aliceProgressColor =\
+                getContext()\
+                        .getColor(\
+                                org.chromium.components.browser_ui.styles.R.color\
+                                        .alice_fixed_browser_text_secondary);\
+        if (mIndeterminateProgress != null) {\
+            mIndeterminateProgress.mutate().setTint(aliceProgressColor);\
+        }\
+        if (mDeterminateProgress != null) {\
+            mDeterminateProgress.mutate().setTint(aliceProgressColor);\
+        }\
+        // Alice patch end 0037' "$path28"
+
+sed -i '/^        setImageDrawable(imageDrawable);$/i\
+        // Alice patch start 0037\
+        boolean alicePlayPauseState =\
+                state == UiState.RUNNING || state == UiState.PAUSED;\
+        setImageTintList(\
+                alicePlayPauseState\
+                        ? ColorStateList.valueOf(\
+                                getContext()\
+                                        .getColor(\
+                                                org.chromium.components.browser_ui.styles.R.color\
+                                                        .alice_fixed_browser_text_secondary))\
+                        : mAliceDefaultImageTintList);\
+        setBackgroundTintList(\
+                alicePlayPauseState\
+                        ? ColorStateList.valueOf(\
+                                getContext()\
+                                        .getColor(\
+                                                org.chromium.components.browser_ui.styles.R.color\
+                                                        .alice_fixed_browser_surface_highest))\
+                        : mAliceDefaultBackgroundTintList);\
+        // Alice patch end 0037' "$path28"
+
+# 29) 下载完成条目的文件图标占位背景使用固定 highest 表层色。
+sed -i '/^            background\.setLevel(resources\.getInteger(R\.integer\.list_item_level_default));$/a\
+            // Alice patch start 0037\
+            background.mutate()\
+                    .setTint(\
+                            itemView.getContext()\
+                                    .getColor(\
+                                            org.chromium.components.browser_ui.styles.R.color\
+                                                    .alice_fixed_browser_surface_highest));\
+            // Alice patch end 0037' "$path29"
 
 sed -i '/^    public @ColorInt int getSuggestionsDropdownBackgroundColor() {$/,/^    }$/c\
     // Alice patch start 0037\
