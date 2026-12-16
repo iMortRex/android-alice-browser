@@ -110,6 +110,7 @@ sed -i '/^    private Runnable mOnSizeChangedRunnable = CallbackUtils\.emptyRunn
     private static final long ALICE_LOAD_INDICATOR_EXIT_DELAY_MS = 1000;\
     private final int mAliceLoadIndicatorSlotPx;\
     private int mAliceLoadIndicatorExtraEndPaddingPx;\
+    private boolean mAliceLoadIndicatorHiddenForSearchPage;\
     private int mAliceLoadIndicatorTextColorOverride;\
     private boolean mAliceLoadIndicatorUseTextColorOverride;\
     private @Nullable AlicePageLoadIndicatorView mAliceLoadIndicatorView;\
@@ -275,6 +276,17 @@ sed -i '/^    private void updateToolbarBackground(@ColorInt int color) {$/i\
     // Alice patch end 0106
 ' "$path3"
 
+# 搜索页聚焦或输入时隐藏加载指示器，并归还挤压空间。
+sed -i '/^        boolean aliceIsSearchPage =$/,/^                                && mUrlCoordinator\.isInInputSession());$/c\
+        boolean aliceIsSearchPage =\
+                mUrlBar.hasFocus()\
+                        || (mUrlCoordinator != null\
+                                && mUrlCoordinator.isInInputSession());\
+        // Alice patch start 0106\
+        updateAliceLoadIndicatorSearchPageVisibility(aliceIsSearchPage);\
+        // Alice patch end 0106
+' "$path2"
+
 # 指示器占用右侧空间时，同步增加 UrlBar 右侧内边距，使文本和渐隐边界左移。
 sed -i '/^        int aliceEndPadding =$/,/^                        : mAliceOriginalUrlBarEndPaddingPx;$/c\
         int aliceEndPadding =\
@@ -378,6 +390,17 @@ sed -i '/^}$/i\
                 : mUrlBar.getCurrentTextColor();\
     }\
 \
+    private void updateAliceLoadIndicatorSearchPageVisibility(boolean searchPage) {\
+        if (mAliceLoadIndicatorHiddenForSearchPage == searchPage) return;\
+        mAliceLoadIndicatorHiddenForSearchPage = searchPage;\
+        if (mAliceLoadIndicatorView != null) {\
+            mAliceLoadIndicatorView.setHiddenBySearchPage(searchPage);\
+        }\
+        if (!searchPage) {\
+            reconcileAliceLoadingState();\
+        }\
+    }\
+\
     private void updateAliceLoadIndicatorPresence(float presence) {\
         int extraPaddingPx =\
                 Math.round(\
@@ -421,6 +444,7 @@ sed -i '/^}$/i\
         private float mRotation;\
         private long mLastSpinTimeMs;\
         private boolean mExitScheduled;\
+        private boolean mHiddenBySearchPage;\
 \
         private final Runnable mSpinRunnable =\
                 new Runnable() {\
@@ -479,7 +503,17 @@ sed -i '/^}$/i\
             return mState == STATE_LOADING;\
         }\
 \
+        void setHiddenBySearchPage(boolean hidden) {\
+            mHiddenBySearchPage = hidden;\
+            if (hidden) {\
+                hideImmediately();\
+            }\
+        }\
+\
         void showLoading() {\
+            if (mHiddenBySearchPage) {\
+                return;\
+            }\
             if (mState == STATE_LOADING) {\
                 if (getVisibility() != VISIBLE) {\
                     setVisibility(VISIBLE);\
@@ -512,6 +546,9 @@ sed -i '/^}$/i\
         }\
 \
         void completeLoading() {\
+            if (mHiddenBySearchPage) {\
+                return;\
+            }\
             if (mState != STATE_LOADING) return;\
             mState = STATE_COMPLETING;\
             updateInteractionState();\
@@ -533,14 +570,23 @@ sed -i '/^}$/i\
         }\
 \
         void destroy() {\
+            hideImmediately();\
+        }\
+\
+        private void hideImmediately() {\
             removeCallbacks(mExitRunnable);\
             mExitScheduled = false;\
             removeCallbacks(mSpinRunnable);\
+            mLastSpinTimeMs = 0;\
             cancelPresenceAnimator();\
             cancelCompletionAnimator();\
             mState = STATE_HIDDEN;\
+            mCompletion = 0f;\
+            mRotation = 0f;\
+            updateInteractionState();\
             setPresenceInternal(0f);\
             setVisibility(GONE);\
+            invalidate();\
         }\
 \
         @Override\
