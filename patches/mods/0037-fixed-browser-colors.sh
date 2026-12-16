@@ -474,7 +474,7 @@ sed -i '/^        super\.onBindViewHolder(holder);$/a\
 sed -i '/^import com\.google\.android\.material\.color\.MaterialColors;$/c\
 // Alice patch start 0037\
 import com.google.android.material.color.DynamicColors;\
-    import com.google.android.material.color.DynamicColorsOptions;\
+import com.google.android.material.color.DynamicColorsOptions;\
 import com.google.android.material.color.MaterialColors;\
 // Alice patch end 0037' "$path25"
 
@@ -712,7 +712,7 @@ sed -i '/^        mThemeColor = color;$/a\
         // Alice patch end 0037' "$path32"
 
 # 33) 浅色默认网格卡片使用 high；横向样式继续使用 bright。
-sed -i '/^        final @ColorInt int backgroundColor =$/,/^                        cardView\.getContext(), isIncognito, isSelected, colorId\);$/c\
+sed -i '/^        final @ColorInt int backgroundColor =$/,/^                        cardView\.getContext(), isIncognito, isSelected, colorId);$/c\
         // Alice patch start 0037\
         @ColorInt int backgroundColor =\
                 TabCardThemeUtil.getCardViewBackgroundColor(\

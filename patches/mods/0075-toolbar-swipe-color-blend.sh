@@ -274,7 +274,6 @@ sed -i '/^    public int getToolbarBackgroundColor() {$/a\
 
 sed -i '/^    public int getToolbarBackgroundColor() {$/i\
     // Alice patch start 0075\
-    @Override\
     public void setToolbarSwipeContentFade(boolean fadeRight) {\
         mAliceSwipeFadeRight = fadeRight;\
         if (!fadeRight) {\

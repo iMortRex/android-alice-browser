@@ -4041,7 +4041,7 @@ sed -i '/^    public boolean canDropOver(/,/^    }$/ s#^    }$#    }\
                 final int distance = Math.abs(targetLeft - curX);\
                 if (distance < nearestDistance\
                         || (distance == nearestDistance\
-                                && Math.abs(targetOffset) < nearestCenterDistance)) {\
+                                \&\& Math.abs(targetOffset) < nearestCenterDistance)) {\
                     nearestDistance = distance;\
                     nearestCenterDistance = Math.abs(targetOffset);\
                     nearestTarget = target;\
