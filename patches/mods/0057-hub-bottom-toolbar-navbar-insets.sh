@@ -1,6 +1,6 @@
 #!/bin/bash
-# Hub 和标签管理页底部工具栏：普通窗口保留导航栏 inset，小窗不避让导航栏，
-# 并修正动画高度、背景和 content offset。
+# Hub 和标签管理页底部工具栏：底部按钮容器保留导航栏 inset，卡片宿主底边跟随其顶部，
+# 列表不再重复扣底部高度；小窗不避让导航栏，并修正动画高度、背景和 content offset。
 
 set -e
 
@@ -21,8 +21,8 @@ fi
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/../../alice-patch-transaction.sh"
 
-# 标签管理页底部 inset 同时考虑系统导航栏。
-sed -i 's|^\( *\)mEdgeToEdgeBottomInsets = .*;$|\1// Alice patch start 0057\n\1boolean aliceMultiWindow =\n\1        org.chromium.ui.UiUtils.isInMultiWindowOrNarrowWindow(mActivity);\n\1mEdgeToEdgeBottomInsets =\n\1        aliceMultiWindow\n\1                ? 0\n\1                : Math.max(\n\1                        inset,\n\1                        mEdgeToEdgeSupplier.get() != null\n\1                                ? mEdgeToEdgeSupplier.get().getSystemBottomInsetPx()\n\1                                : 0);\n\1// Alice patch end 0057|' "$path1"
+# 卡片宿主已避让底部按钮容器，列表不再重复追加底部 inset。
+sed -i 's|^\( *\)mEdgeToEdgeBottomInsets = .*;$|\1// Alice patch start 0057\n\1mEdgeToEdgeBottomInsets = 0;\n\1// Alice patch end 0057|' "$path1"
 
 # Hub 容器导入 WindowInsetsCompat。
 sed -i '/^import android\.widget\.FrameLayout;$/a\
@@ -39,6 +39,12 @@ sed -i '/^        if (pinned == null) return;$/a\
         // Alice patch start 0057\
         applyAliceBottomInset(pinned);\
         // Alice patch end 0057' "$path2"
+
+# 按钮固定到底部后，再按按钮实际位置约束卡片宿主。
+sed -i '/^        if (delta != 0) {$/,/^        }$/ s|^        }$|        }\
+        // Alice patch start 0057\
+        constrainAliceCardHostToBottomToolbar(pinned);\
+        // Alice patch end 0057|' "$path2"
 
 # 新增底部 inset 辅助方法。
 sed -i '/^        \/\/ Alice patch end 0027$/{n;a\
@@ -60,13 +66,55 @@ sed -i '/^        \/\/ Alice patch end 0027$/{n;a\
         if (org.chromium.ui.UiUtils.isInMultiWindowOrNarrowWindow(aliceActivity)) {\
             bottomInset = 0;\
         }\
-        if (pinned.getPaddingBottom() != bottomInset) {\
+        if (pinned.getPaddingTop() != 0\
+                || pinned.getPaddingBottom() != bottomInset) {\
             pinned.setPadding(\
                     pinned.getPaddingLeft(),\
-                    pinned.getPaddingTop(),\
+                    0,\
                     pinned.getPaddingRight(),\
                     bottomInset);\
             pinned.invalidate();\
+        }\
+    }\
+\
+    // Alice patch start 0057\
+    private void constrainAliceCardHostToBottomToolbar(View bottomToolbar) {\
+        View toolbarContainer = bottomToolbar;\
+        while (toolbarContainer.getParent() instanceof android.view.ViewGroup) {\
+            android.view.ViewGroup toolbarParent =\
+                    (android.view.ViewGroup) toolbarContainer.getParent();\
+            for (int i = 0; i < toolbarParent.getChildCount(); i++) {\
+                View cardHostContainer = toolbarParent.getChildAt(i);\
+                if (cardHostContainer == toolbarContainer) continue;\
+                android.view.ViewGroup.LayoutParams layoutParams =\
+                        cardHostContainer.getLayoutParams();\
+                if (layoutParams == null\
+                        || layoutParams.height\
+                                != android.view.ViewGroup.LayoutParams.MATCH_PARENT) {\
+                    continue;\
+                }\
+                if (bottomToolbar.getHeight() <= 0) return;\
+                if (!(layoutParams\
+                        instanceof android.view.ViewGroup.MarginLayoutParams)) return;\
+                android.view.ViewGroup.MarginLayoutParams marginParams =\
+                        (android.view.ViewGroup.MarginLayoutParams) layoutParams;\
+                int[] toolbarLocation = new int[2];\
+                int[] toolbarParentLocation = new int[2];\
+                bottomToolbar.getLocationInWindow(toolbarLocation);\
+                toolbarParent.getLocationInWindow(toolbarParentLocation);\
+                int bottomMargin =\
+                        Math.max(\
+                                0,\
+                                toolbarParentLocation[1]\
+                                        + toolbarParent.getHeight()\
+                                        - toolbarLocation[1]);\
+                if (marginParams.bottomMargin != bottomMargin) {\
+                    marginParams.bottomMargin = bottomMargin;\
+                    cardHostContainer.setLayoutParams(marginParams);\
+                }\
+                return;\
+            }\
+            toolbarContainer = toolbarParent;\
         }\
     }\
     // Alice patch end 0057

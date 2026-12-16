@@ -75,7 +75,7 @@ sed -i '/^    const selection = target\.getComponentSelection();$/,/^        tar
       // Alice patch end 0094' "$path1"
 
 # 5) 在 devtools-tree 的 ShadowRoot 上委托原生触摸事件。行级 Lit 绑定可能不生效，
-#    委托监听可以确保拖动源被识别；移动不足时仍允许正常滚动。
+#    委托监听可以确保拖动源被识别；移动超过阈值后交回浏览器原生滚动。
 sed -i '/^  nodeBeingDragged(): SDK\.DOMModel\.DOMNode|null {$/i\
   // Alice patch start 0094\
   static readonly TOUCH_DRAG_DELAY_MS = 350;\
@@ -90,9 +90,6 @@ sed -i '/^  nodeBeingDragged(): SDK\.DOMModel\.DOMNode|null {$/i\
     startY: number,\
     timer: number,\
     active: boolean,\
-    scrolling: boolean,\
-    scrollElement: HTMLElement|null,\
-    scrollStartTop: number,\
     targetRow: HTMLElement|null,\
     onTouchMove: (event: TouchEvent) => void,\
     onTouchEnd: (event: TouchEvent) => void,\
@@ -118,9 +115,6 @@ sed -i '/^  nodeBeingDragged(): SDK\.DOMModel\.DOMNode|null {$/i\
       startY: firstTouch.clientY,\
       timer: 0,\
       active: false,\
-      scrolling: false,\
-      scrollElement: null,\
-      scrollStartTop: 0,\
       targetRow: null,\
       onTouchMove: (moveEvent: TouchEvent): void => {\
         const current = this.#touchDrag;\
@@ -133,22 +127,8 @@ sed -i '/^  nodeBeingDragged(): SDK\.DOMModel\.DOMNode|null {$/i\
         }\
         if (!current.active) {\
           const distance = Math.hypot(touch.clientX - current.startX, touch.clientY - current.startY);\
-          if (!current.scrolling \&\& distance > DOMTreeWidget.TOUCH_DRAG_MOVE_TOLERANCE_PX) {\
-            if (current.timer) {\
-              window.clearTimeout(current.timer);\
-              current.timer = 0;\
-            }\
-            current.scrolling = true;\
-            current.scrollElement = this.#findScrollableParent(current.sourceRow);\
-            current.scrollStartTop = current.scrollElement?.scrollTop ?? 0;\
-          }\
-          if (current.scrolling) {\
-            if (moveEvent.cancelable) {\
-              moveEvent.preventDefault();\
-            }\
-            if (current.scrollElement) {\
-              current.scrollElement.scrollTop = current.scrollStartTop - (touch.clientY - current.startY);\
-            }\
+          if (distance > DOMTreeWidget.TOUCH_DRAG_MOVE_TOLERANCE_PX) {\
+            this.#endTouchDrag(/* update= */ false);\
           }\
           return;\
         }\
@@ -242,23 +222,6 @@ sed -i '/^  nodeBeingDragged(): SDK\.DOMModel\.DOMNode|null {$/i\
       if (touch?.identifier === identifier) {\
         return touch;\
       }\
-    }\
-    return null;\
-  }\
-\
-  #findScrollableParent(element: HTMLElement): HTMLElement|null {\
-    let current: HTMLElement|null = element;\
-    while (current) {\
-      const overflowY = window.getComputedStyle(current).overflowY;\
-      if ((overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") \&\&\
-          current.scrollHeight > current.clientHeight) {\
-        return current;\
-      }\
-      const parent = current.parentElementOrShadowHost();\
-      if (!(parent instanceof HTMLElement)) {\
-        return null;\
-      }\
-      current = parent;\
     }\
     return null;\
   }\
@@ -366,7 +329,7 @@ sed -i '/^\.tree-outline-disclosure li {$/i\
 }\
 \
 .tree-outline-disclosure li.alice-touch-draggable {\
-  touch-action: none;\
+  touch-action: pan-y;\
   -webkit-touch-callout: none;\
   -webkit-user-select: none;\
   user-select: none;\

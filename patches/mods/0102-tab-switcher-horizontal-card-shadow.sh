@@ -4,6 +4,7 @@
 # 列表外阴影在 Android 13+ 用 GPU shader 取最大透明度并裁到卡片之外，旧系统回退到离屏层；
 # 右卡阴影裁到所有已绘制左卡的并集，并排除当前卡，使上滑时仍能覆盖露出的其他左卡。
 # 预览层只补画紧邻右卡的一张圆角阴影，不再额外创建离屏层。
+# 所有层级、背景、触摸与绘制调整仅在横向样式启用；网格样式保持上游原始行为。
 
 set -e
 
@@ -36,6 +37,7 @@ import android.graphics.Path;\
 import android.graphics.PorterDuff;\
 import android.graphics.PorterDuffXfermode;\
 import android.graphics.Shader;\
+import android.graphics.drawable.Drawable;\
 // Alice patch end 0102
 ' "$path1"
 
@@ -78,120 +80,324 @@ sed -i '/^public class HubAnimationConstants {$/a\
                 sAliceCardShadowPreviewDrawer;\
         if (drawer != null) drawer.draw(canvas, preview, rightCardView);\
     }\
+\
+    public interface AliceCardShadowLayerController {\
+        void setEnabled(boolean enabled);\
+    }\
+\
+    private static volatile @Nullable AliceCardShadowLayerController\
+            sAliceCardShadowLayerController;\
+\
+    public static void setAliceCardShadowLayerController(\
+            AliceCardShadowLayerController controller) {\
+        sAliceCardShadowLayerController = controller;\
+    }\
+\
+    public static void setAliceCardShadowLayerEnabled(boolean enabled) {\
+        final @Nullable AliceCardShadowLayerController controller =\
+                sAliceCardShadowLayerController;\
+        if (controller != null) controller.setEnabled(enabled);\
+    }\
     // Alice patch end 0102
 ' "$path5"
 
-# 在卡片祖容器内按“背景 -> 底部按钮 -> 卡片”组织层级。
+# 横向样式按需重排卡片祖容器；网格样式保持上游原始层级。
+sed -i '/^import android\.os\.Handler;$/i\
+// Alice patch start 0102\
+import android.graphics.drawable.Drawable;\
+// Alice patch end 0102
+' "$path3"
+
+sed -i '/^    private final FrameLayout mContainerView;$/a\
+    // Alice patch start 0102\
+    private @Nullable AliceCardShadowLayerState mAliceCardShadowLayerState;\
+    // Alice patch end 0102
+' "$path3"
+
 sed -i '/^        HubToolbarView hubToolbarView = mContainerView.findViewById(R.id.hub_toolbar);$/a\
         // Alice patch start 0102\
-        @Nullable ViewGroup alicePaneHostContainer =\
-                mContainerView.findViewById(R.id.hub_pane_host_container);\
-        if (alicePaneHostContainer != null\
-                && !DeviceInfo.isXr()\
-                && alicePaneHostContainer.getParent() instanceof FrameLayout aliceHubMain\
-                && hubToolbarView.getParent() instanceof ViewGroup aliceToolbarParent) {\
-            final int alicePaneIndex = aliceHubMain.indexOfChild(alicePaneHostContainer);\
-            final FrameLayout.LayoutParams alicePaneLayoutParams =\
-                    (FrameLayout.LayoutParams) alicePaneHostContainer.getLayoutParams();\
-            @Nullable View alicePaneFrame =\
-                    mContainerView.findViewById(R.id.pane_frame);\
-            final FrameLayout aliceCardLayer = new FrameLayout(context);\
-            if (alicePaneFrame != null && alicePaneFrame.getBackground() != null) {\
-                aliceCardLayer.setBackground(alicePaneFrame.getBackground());\
-                alicePaneFrame.setBackground(null);\
-            } else if (alicePaneHostContainer.getBackground() != null) {\
-                aliceCardLayer.setBackground(alicePaneHostContainer.getBackground());\
-            }\
-            alicePaneHostContainer.setBackground(null);\
-            alicePaneHostContainer.setId(View.NO_ID);\
-            aliceCardLayer.setId(R.id.hub_pane_host_container);\
-            aliceCardLayer.setTag("alice_hub_background_host");\
-            aliceCardLayer.setClickable(false);\
-            aliceCardLayer.setFocusable(false);\
-            aliceCardLayer.setClipChildren(false);\
-            aliceCardLayer.setClipToPadding(false);\
-            aliceCardLayer.setTranslationZ(0f);\
-            hubToolbarView.setTag("alice_hub_toolbar");\
-            aliceToolbarParent.setBackground(null);\
-            aliceToolbarParent.setClickable(false);\
-            aliceToolbarParent.setFocusable(false);\
-            aliceToolbarParent.setClipChildren(false);\
-            aliceToolbarParent.setClipToPadding(false);\
-            aliceToolbarParent.setTranslationZ(0f);\
-            aliceHubMain.removeView(alicePaneHostContainer);\
-            if (aliceToolbarParent.getParent() == aliceHubMain) {\
-                aliceHubMain.removeView(aliceToolbarParent);\
-            } else if (aliceToolbarParent.getParent() instanceof ViewGroup aliceOldParent) {\
-                aliceOldParent.removeView(aliceToolbarParent);\
-            }\
-            final FrameLayout.LayoutParams aliceRootParams =\
-                    new FrameLayout.LayoutParams(\
-                            FrameLayout.LayoutParams.MATCH_PARENT,\
-                            FrameLayout.LayoutParams.MATCH_PARENT);\
-            aliceHubMain.addView(\
-                    aliceCardLayer,\
-                    Math.max(0, alicePaneIndex),\
-                    aliceRootParams);\
-            final FrameLayout.LayoutParams aliceToolbarParams =\
-                    new FrameLayout.LayoutParams(\
-                            FrameLayout.LayoutParams.MATCH_PARENT,\
-                            FrameLayout.LayoutParams.WRAP_CONTENT);\
-            aliceToolbarParams.gravity = android.view.Gravity.BOTTOM;\
-            aliceCardLayer.addView(\
-                    aliceToolbarParent, 0, aliceToolbarParams);\
-            aliceCardLayer.addView(\
-                    alicePaneHostContainer, 1, alicePaneLayoutParams);\
-            android.util.Log.i(\
-                    "AliceShadow",\
-                    "cardLayer="\
-                            + aliceCardLayer\
-                            + " background="\
-                            + aliceCardLayer.getBackground()\
-                            + " children="\
-                            + aliceCardLayer.getChildCount()\
-                            + " toolbarIndex="\
-                            + aliceCardLayer.indexOfChild(aliceToolbarParent)\
-                            + " paneIndex="\
-                            + aliceCardLayer.indexOfChild(alicePaneHostContainer)\
-                            + " paneMarginBottom="\
-                            + alicePaneLayoutParams.bottomMargin\
-                            + " paneBackground="\
-                            + alicePaneHostContainer.getBackground()\
-                            + " toolbarBackground="\
-                            + hubToolbarView.getBackground()\
-                            + " toolbarParentBackground="\
-                            + aliceToolbarParent.getBackground()\
-                            + " toolbarParentBounds="\
-                            + aliceToolbarParent.getLeft()\
-                            + ","\
-                            + aliceToolbarParent.getTop()\
-                            + "-"\
-                            + aliceToolbarParent.getRight()\
-                            + ","\
-                            + aliceToolbarParent.getBottom()\
-                            + " toolbarParentClickable="\
-                            + aliceToolbarParent.isClickable()\
-                            + " toolbarParentFocusable="\
-                            + aliceToolbarParent.isFocusable()\
-                            + " toolbarParentZ="\
-                            + aliceToolbarParent.getZ()\
-                            + " toolbarParentTranslationZ="\
-                            + aliceToolbarParent.getTranslationZ());\
-        }\
+        final java.lang.ref.WeakReference<HubCoordinator> aliceCoordinatorRef =\
+                new java.lang.ref.WeakReference<>(this);\
+        HubAnimationConstants.setAliceCardShadowLayerController(\
+                enabled -> {\
+                    final @Nullable HubCoordinator coordinator =\
+                            aliceCoordinatorRef.get();\
+                    if (coordinator != null) {\
+                        coordinator.setAliceCardShadowLayerEnabled(enabled);\
+                    }\
+                });\
         // Alice patch end 0102
+' "$path3"
+
+sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resources\. \*\/$/i\
+    // Alice patch start 0102\
+    private void setAliceCardShadowLayerEnabled(boolean enabled) {\
+        if (!enabled) {\
+            final @Nullable AliceCardShadowLayerState state =\
+                    mAliceCardShadowLayerState;\
+            if (state == null) return;\
+            mAliceCardShadowLayerState = null;\
+            final @Nullable Drawable latestBackground =\
+                    state.cardLayer.getBackground();\
+            state.cardLayer.setBackground(null);\
+            if (state.paneFrame != null) {\
+                state.paneFrame.setBackground(state.paneFrameBackground);\
+            }\
+            state.paneHostContainer.setBackground(state.paneHostBackground);\
+            if (latestBackground != null) {\
+                if (state.backgroundFromPaneFrame && state.paneFrame != null) {\
+                    state.paneFrame.setBackground(null);\
+                    state.paneFrame.setBackground(latestBackground);\
+                } else {\
+                    state.paneHostContainer.setBackground(null);\
+                    state.paneHostContainer.setBackground(latestBackground);\
+                }\
+            }\
+            state.cardLayer.removeView(state.paneHostContainer);\
+            state.cardLayer.removeView(state.toolbarParent);\
+            if (state.cardLayer.getParent() instanceof ViewGroup cardLayerParent) {\
+                cardLayerParent.removeView(state.cardLayer);\
+            }\
+            if (state.paneHostParent == state.toolbarParentParent\
+                    && state.toolbarParentIndex < state.paneHostIndex) {\
+                state.toolbarParentParent.addView(\
+                        state.toolbarParent,\
+                        Math.max(0, state.toolbarParentIndex),\
+                        state.toolbarParentLayoutParams);\
+                state.paneHostParent.addView(\
+                        state.paneHostContainer,\
+                        Math.max(0, state.paneHostIndex),\
+                        state.paneHostLayoutParams);\
+            } else {\
+                state.paneHostParent.addView(\
+                        state.paneHostContainer,\
+                        Math.max(0, state.paneHostIndex),\
+                        state.paneHostLayoutParams);\
+                state.toolbarParentParent.addView(\
+                        state.toolbarParent,\
+                        Math.max(0, state.toolbarParentIndex),\
+                        state.toolbarParentLayoutParams);\
+            }\
+            state.paneHostContainer.setId(state.paneHostId);\
+            state.paneHostContainer.setClickable(state.paneHostClickable);\
+            state.paneHostContainer.setFocusable(state.paneHostFocusable);\
+            state.paneHostContainer.setClipChildren(state.paneHostClipChildren);\
+            state.paneHostContainer.setClipToPadding(\
+                    state.paneHostClipToPadding);\
+            state.toolbarParent.setBackground(state.toolbarParentBackground);\
+            state.toolbarParent.setClickable(state.toolbarParentClickable);\
+            state.toolbarParent.setFocusable(state.toolbarParentFocusable);\
+            state.toolbarParent.setClipChildren(state.toolbarParentClipChildren);\
+            state.toolbarParent.setClipToPadding(\
+                    state.toolbarParentClipToPadding);\
+            state.toolbarParent.setTranslationZ(state.toolbarParentTranslationZ);\
+            state.hubToolbar.setTag(state.hubToolbarTag);\
+            return;\
+        }\
+        if (!HubAnimationConstants.isAliceHorizontalStyle()\
+                || DeviceInfo.isXr()\
+                || mAliceCardShadowLayerState != null) {\
+            return;\
+        }\
+        @Nullable View paneHostView =\
+                mContainerView.findViewById(R.id.hub_pane_host_container);\
+        @Nullable View hubToolbar = mContainerView.findViewById(R.id.hub_toolbar);\
+        if (!(paneHostView instanceof ViewGroup paneHostContainer)\
+                || hubToolbar == null\
+                || !(paneHostContainer.getParent() instanceof FrameLayout hubMain)\
+                || !(hubToolbar.getParent() instanceof ViewGroup toolbarParent)\
+                || !(toolbarParent.getParent() instanceof ViewGroup toolbarParentParent)) {\
+            return;\
+        }\
+        final @Nullable View paneFrame = mContainerView.findViewById(R.id.pane_frame);\
+        final int paneHostIndex = hubMain.indexOfChild(paneHostContainer);\
+        final int toolbarParentIndex =\
+                toolbarParentParent.indexOfChild(toolbarParent);\
+        final ViewGroup.@Nullable LayoutParams paneHostLayoutParams =\
+                paneHostContainer.getLayoutParams();\
+        final ViewGroup.@Nullable LayoutParams toolbarParentLayoutParams =\
+                toolbarParent.getLayoutParams();\
+        if (paneHostIndex < 0\
+                || toolbarParentIndex < 0\
+                || paneHostLayoutParams == null\
+                || toolbarParentLayoutParams == null) {\
+            return;\
+        }\
+        final @Nullable Drawable paneFrameBackground =\
+                paneFrame == null ? null : paneFrame.getBackground();\
+        final @Nullable Drawable paneHostBackground =\
+                paneHostContainer.getBackground();\
+        final boolean backgroundFromPaneFrame =\
+                paneFrame != null && paneFrameBackground != null;\
+        final FrameLayout cardLayer =\
+                new FrameLayout(mContainerView.getContext());\
+        if (paneFrame != null && paneFrameBackground != null) {\
+            paneFrame.setBackground(null);\
+            cardLayer.setBackground(paneFrameBackground);\
+        } else if (paneHostBackground != null) {\
+            cardLayer.setBackground(paneHostBackground);\
+        }\
+        paneHostContainer.setBackground(null);\
+        final AliceCardShadowLayerState state =\
+                new AliceCardShadowLayerState(\
+                        cardLayer,\
+                        paneHostContainer,\
+                        hubMain,\
+                        paneHostIndex,\
+                        paneHostLayoutParams,\
+                        paneHostContainer.getId(),\
+                        paneHostBackground,\
+                        paneHostContainer.isClickable(),\
+                        paneHostContainer.isFocusable(),\
+                        paneHostContainer.getClipChildren(),\
+                        paneHostContainer.getClipToPadding(),\
+                        paneFrameBackground,\
+                        backgroundFromPaneFrame,\
+                        toolbarParent,\
+                        toolbarParentParent,\
+                        toolbarParentIndex,\
+                        toolbarParentLayoutParams,\
+                        toolbarParent.getBackground(),\
+                        toolbarParent.isClickable(),\
+                        toolbarParent.isFocusable(),\
+                        toolbarParent.getClipChildren(),\
+                        toolbarParent.getClipToPadding(),\
+                        toolbarParent.getTranslationZ(),\
+                        hubToolbar,\
+                        hubToolbar.getTag(),\
+                        paneFrame);\
+        paneHostContainer.setId(View.NO_ID);\
+        cardLayer.setId(R.id.hub_pane_host_container);\
+        cardLayer.setTag("alice_hub_background_host");\
+        cardLayer.setClickable(false);\
+        cardLayer.setFocusable(false);\
+        cardLayer.setClipChildren(false);\
+        cardLayer.setClipToPadding(false);\
+        cardLayer.setTranslationZ(0f);\
+        hubToolbar.setTag("alice_hub_toolbar");\
+        toolbarParent.setBackground(null);\
+        toolbarParent.setClickable(false);\
+        toolbarParent.setFocusable(false);\
+        toolbarParent.setClipChildren(false);\
+        toolbarParent.setClipToPadding(false);\
+        toolbarParent.setTranslationZ(0f);\
+        hubMain.removeView(paneHostContainer);\
+        toolbarParentParent.removeView(toolbarParent);\
+        final FrameLayout.LayoutParams rootParams =\
+                new FrameLayout.LayoutParams(\
+                        FrameLayout.LayoutParams.MATCH_PARENT,\
+                        FrameLayout.LayoutParams.MATCH_PARENT);\
+        hubMain.addView(cardLayer, paneHostIndex, rootParams);\
+        final FrameLayout.LayoutParams toolbarParams =\
+                new FrameLayout.LayoutParams(\
+                        FrameLayout.LayoutParams.MATCH_PARENT,\
+                        FrameLayout.LayoutParams.WRAP_CONTENT);\
+        toolbarParams.gravity = android.view.Gravity.BOTTOM;\
+        cardLayer.addView(toolbarParent, 0, toolbarParams);\
+        cardLayer.addView(paneHostContainer, 1, paneHostLayoutParams);\
+        mAliceCardShadowLayerState = state;\
+    }\
+\
+    private static final class AliceCardShadowLayerState {\
+        final FrameLayout cardLayer;\
+        final ViewGroup paneHostContainer;\
+        final FrameLayout paneHostParent;\
+        final int paneHostIndex;\
+        final ViewGroup.LayoutParams paneHostLayoutParams;\
+        final int paneHostId;\
+        final @Nullable Drawable paneHostBackground;\
+        final boolean paneHostClickable;\
+        final boolean paneHostFocusable;\
+        final boolean paneHostClipChildren;\
+        final boolean paneHostClipToPadding;\
+        final @Nullable Drawable paneFrameBackground;\
+        final boolean backgroundFromPaneFrame;\
+        final ViewGroup toolbarParent;\
+        final ViewGroup toolbarParentParent;\
+        final int toolbarParentIndex;\
+        final ViewGroup.LayoutParams toolbarParentLayoutParams;\
+        final @Nullable Drawable toolbarParentBackground;\
+        final boolean toolbarParentClickable;\
+        final boolean toolbarParentFocusable;\
+        final boolean toolbarParentClipChildren;\
+        final boolean toolbarParentClipToPadding;\
+        final float toolbarParentTranslationZ;\
+        final View hubToolbar;\
+        final @Nullable Object hubToolbarTag;\
+        final @Nullable View paneFrame;\
+\
+        AliceCardShadowLayerState(\
+                FrameLayout cardLayer,\
+                ViewGroup paneHostContainer,\
+                FrameLayout paneHostParent,\
+                int paneHostIndex,\
+                ViewGroup.LayoutParams paneHostLayoutParams,\
+                int paneHostId,\
+                @Nullable Drawable paneHostBackground,\
+                boolean paneHostClickable,\
+                boolean paneHostFocusable,\
+                boolean paneHostClipChildren,\
+                boolean paneHostClipToPadding,\
+                @Nullable Drawable paneFrameBackground,\
+                boolean backgroundFromPaneFrame,\
+                ViewGroup toolbarParent,\
+                ViewGroup toolbarParentParent,\
+                int toolbarParentIndex,\
+                ViewGroup.LayoutParams toolbarParentLayoutParams,\
+                @Nullable Drawable toolbarParentBackground,\
+                boolean toolbarParentClickable,\
+                boolean toolbarParentFocusable,\
+                boolean toolbarParentClipChildren,\
+                boolean toolbarParentClipToPadding,\
+                float toolbarParentTranslationZ,\
+                View hubToolbar,\
+                @Nullable Object hubToolbarTag,\
+                @Nullable View paneFrame) {\
+            this.cardLayer = cardLayer;\
+            this.paneHostContainer = paneHostContainer;\
+            this.paneHostParent = paneHostParent;\
+            this.paneHostIndex = paneHostIndex;\
+            this.paneHostLayoutParams = paneHostLayoutParams;\
+            this.paneHostId = paneHostId;\
+            this.paneHostBackground = paneHostBackground;\
+            this.paneHostClickable = paneHostClickable;\
+            this.paneHostFocusable = paneHostFocusable;\
+            this.paneHostClipChildren = paneHostClipChildren;\
+            this.paneHostClipToPadding = paneHostClipToPadding;\
+            this.paneFrameBackground = paneFrameBackground;\
+            this.backgroundFromPaneFrame = backgroundFromPaneFrame;\
+            this.toolbarParent = toolbarParent;\
+            this.toolbarParentParent = toolbarParentParent;\
+            this.toolbarParentIndex = toolbarParentIndex;\
+            this.toolbarParentLayoutParams = toolbarParentLayoutParams;\
+            this.toolbarParentBackground = toolbarParentBackground;\
+            this.toolbarParentClickable = toolbarParentClickable;\
+            this.toolbarParentFocusable = toolbarParentFocusable;\
+            this.toolbarParentClipChildren = toolbarParentClipChildren;\
+            this.toolbarParentClipToPadding = toolbarParentClipToPadding;\
+            this.toolbarParentTranslationZ = toolbarParentTranslationZ;\
+            this.hubToolbar = hubToolbar;\
+            this.hubToolbarTag = hubToolbarTag;\
+            this.paneFrame = paneFrame;\
+        }\
+    }\
+    // Alice patch end 0102\
+\
 ' "$path3"
 
 # 背景颜色跟随 Pane 配色，但绘制在所塞入的底部按钮和卡片之下。
 sed -i 's|^                        mPaneFrame::setBackgroundColor));$|                        // Alice patch start 0102\
                         aliceColor -> {\
-                            mPaneFrame.setBackgroundColor(\
-                                    android.graphics.Color.TRANSPARENT);\
                             @Nullable View aliceBackgroundHost =\
                                     getRootView()\
-                                            .findViewById(\
-                                                    R.id.hub_pane_host_container);\
+                                            .findViewWithTag(\
+                                                    "alice_hub_background_host");\
                             if (aliceBackgroundHost != null) {\
+                                mPaneFrame.setBackgroundColor(\
+                                        android.graphics.Color.TRANSPARENT);\
                                 aliceBackgroundHost.setBackgroundColor(aliceColor);\
+                            } else {\
+                                mPaneFrame.setBackgroundColor(aliceColor);\
                             }\
                         }));\
                         // Alice patch end 0102|' "$path4"
@@ -200,8 +406,12 @@ sed -i '/^    public boolean onInterceptTouchEvent(MotionEvent motionEvent) {$/i
     // Alice patch start 0102\
     public boolean dispatchTouchEvent(MotionEvent event) {\
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {\
-            @Nullable View aliceToolbar =\
-                    getRootView().findViewWithTag("alice_hub_toolbar");\
+            final @Nullable View aliceBackgroundHost =\
+                    getRootView().findViewWithTag("alice_hub_background_host");\
+            final @Nullable View aliceToolbar =\
+                    aliceBackgroundHost == null\
+                            ? null\
+                            : getRootView().findViewWithTag("alice_hub_toolbar");\
             if (aliceToolbar != null && aliceToolbar.isShown()) {\
                 final int[] aliceLocation = new int[2];\
                 aliceToolbar.getLocationOnScreen(aliceLocation);\
@@ -351,6 +561,10 @@ sed -i '/^    private @Nullable Supplier<@Nullable List<View>> mAliceRightCardVi
 sed -i '/^    protected void onDraw(Canvas canvas) {$/,/^    }$/c\
     // Alice patch start 0102\
     protected void onDraw(Canvas canvas) {\
+        if (!HubAnimationConstants.isAliceHorizontalStyle()) {\
+            super.onDraw(canvas);\
+            return;\
+        }\
         @Nullable Supplier<@Nullable List<View>> supplier = mAliceRightCardViewsSupplier;\
         @Nullable List<View> cards = supplier == null ? null : supplier.get();\
         if (cards == null || cards.isEmpty()) {\
@@ -440,6 +654,10 @@ sed -i '/^    protected void onDraw(Canvas canvas) {$/,/^    }$/c\
 sed -i '/^    protected void onLayout(boolean changed, int l, int t, int r, int b) {$/i\
     // Alice patch start 0102\
     public void dispatchDraw(Canvas canvas) {\
+        if (!AliceTabStackHelper.isStackLayout(this)) {\
+            super.dispatchDraw(canvas);\
+            return;\
+        }\
         mAliceCardShadowLeftCardsPath.reset();\
         mAliceCardShadowCurrentCardPath.reset();\
         AliceTabStackHelper.drawCardShadowBase(canvas, this);\
@@ -453,6 +671,9 @@ sed -i '/^    protected void onLayout(boolean changed, int l, int t, int r, int 
 \
     @Override\
     public boolean drawChild(Canvas canvas, View child, long drawingTime) {\
+        if (!AliceTabStackHelper.isStackLayout(this)) {\
+            return super.drawChild(canvas, child, drawingTime);\
+        }\
         mAliceCardShadowCurrentCardPath.reset();\
         final boolean hasCurrent = AliceTabStackHelper.appendCardShadowClipPath(\
                 this, child, mAliceCardShadowCurrentCardPath);\
@@ -568,6 +789,29 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
     private static float sAliceCardShadowCornerRadiusPx;\
     private static boolean sAliceCardShadowNightMode;\
     private static boolean sAliceCardShadowCacheValidated;\
+    private static final WeakHashMap<ViewGroup, AliceCardShadowViewState>\
+            sAliceCardShadowAncestorStates = new WeakHashMap<>();\
+\
+    private static final class AliceCardShadowViewState {\
+        final @Nullable Drawable background;\
+        final boolean restoreBackground;\
+        final boolean clickable;\
+        final boolean focusable;\
+        final boolean restoreClickable;\
+        final boolean clipChildren;\
+        final boolean clipToPadding;\
+\
+        AliceCardShadowViewState(\
+                ViewGroup group, boolean restoreBackground, boolean restoreClickable) {\
+            this.background = group.getBackground();\
+            this.restoreBackground = restoreBackground;\
+            this.clickable = group.isClickable();\
+            this.focusable = group.isFocusable();\
+            this.restoreClickable = restoreClickable;\
+            this.clipChildren = group.getClipChildren();\
+            this.clipToPadding = group.getClipToPadding();\
+        }\
+    }\
 \
     static {\
         HubAnimationConstants.setAliceCardShadowPreviewDrawer(\
@@ -659,7 +903,64 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
         recyclerView.post(() -> prepareCardShadowLayerNow(recyclerView));\
     }\
 \
+    private static boolean isCardShadowLayoutInProgress(View view) {\
+        @Nullable View current = view;\
+        while (current != null) {\
+            if (current.isInLayout()) return true;\
+            if (current instanceof HubContainerView) break;\
+            final ViewParent parent = current.getParent();\
+            current = parent instanceof View next ? next : null;\
+        }\
+        return false;\
+    }\
+\
+    private static void saveCardShadowAncestorStates(RecyclerView recyclerView) {\
+        @Nullable View current = recyclerView;\
+        while (current != null) {\
+            if (current instanceof ViewGroup group\
+                    && !"alice_hub_background_host".equals(current.getTag())\
+                    && !sAliceCardShadowAncestorStates.containsKey(group)) {\
+                final boolean hubContainer =\
+                        current instanceof HubContainerView;\
+                sAliceCardShadowAncestorStates.put(\
+                        group,\
+                        new AliceCardShadowViewState(\
+                                group,\
+                                !hubContainer,\
+                                current != recyclerView && !hubContainer));\
+            }\
+            if (current instanceof HubContainerView) break;\
+            final ViewParent parent = current.getParent();\
+            current = parent instanceof View next ? next : null;\
+        }\
+    }\
+\
+    private static void restoreCardShadowAncestorStates() {\
+        for (final ViewGroup group : sAliceCardShadowAncestorStates.keySet()) {\
+            final @Nullable AliceCardShadowViewState state =\
+                    sAliceCardShadowAncestorStates.get(group);\
+            if (state == null) continue;\
+            if (state.restoreBackground) {\
+                group.setBackground(state.background);\
+            }\
+            if (state.restoreClickable) {\
+                group.setClickable(state.clickable);\
+                group.setFocusable(state.focusable);\
+            }\
+            group.setClipChildren(state.clipChildren);\
+            group.setClipToPadding(state.clipToPadding);\
+        }\
+        sAliceCardShadowAncestorStates.clear();\
+    }\
+\
     private static void prepareCardShadowLayerNow(RecyclerView recyclerView) {\
+        if (!isStackLayout(recyclerView)) return;\
+        if (isCardShadowLayoutInProgress(recyclerView)) {\
+            recyclerView.post(() -> prepareCardShadowLayerNow(recyclerView));\
+            return;\
+        }\
+        saveCardShadowAncestorStates(recyclerView);\
+        HubAnimationConstants.setAliceCardShadowLayerEnabled(true);\
         @Nullable View current = recyclerView;\
         while (current != null) {\
             if (current instanceof ViewGroup group) {\
@@ -667,30 +968,6 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                         current instanceof HubContainerView;\
                 final boolean backgroundHost =\
                         "alice_hub_background_host".equals(current.getTag());\
-                android.util.Log.i(\
-                        "AliceShadow",\
-                        "ancestorBefore="\
-                                + current\
-                                + " background="\
-                                + group.getBackground()\
-                                + " bounds="\
-                                + group.getLeft()\
-                                + ","\
-                                + group.getTop()\
-                                + "-"\
-                                + group.getRight()\
-                                + ","\
-                                + group.getBottom()\
-                                + " clickable="\
-                                + group.isClickable()\
-                                + " focusable="\
-                                + group.isFocusable()\
-                                + " clipChildren="\
-                                + group.getClipChildren()\
-                                + " backgroundHost="\
-                                + backgroundHost\
-                                + " z="\
-                                + group.getZ());\
                 if (!hubContainer && !backgroundHost) {\
                     group.setBackgroundColor(\
                             android.graphics.Color.TRANSPARENT);\
@@ -701,33 +978,16 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                 }\
                 group.setClipChildren(false);\
                 group.setClipToPadding(false);\
-                android.util.Log.i(\
-                        "AliceShadow",\
-                        "ancestorFinal="\
-                                + current\
-                                + " background="\
-                                + group.getBackground()\
-                                + " bounds="\
-                                + group.getLeft()\
-                                + ","\
-                                + group.getTop()\
-                                + "-"\
-                                + group.getRight()\
-                                + ","\
-                                + group.getBottom()\
-                                + " clickable="\
-                                + group.isClickable()\
-                                + " focusable="\
-                                + group.isFocusable()\
-                                + " clipChildren="\
-                                + group.getClipChildren()\
-                                + " z="\
-                                + group.getZ());\
             }\
             if (current instanceof HubContainerView) break;\
             final ViewParent parent = current.getParent();\
             current = parent instanceof View view ? view : null;\
         }\
+    }\
+\
+    private static void restoreCardShadowLayer() {\
+        restoreCardShadowAncestorStates();\
+        HubAnimationConstants.setAliceCardShadowLayerEnabled(false);\
     }\
 \
     private static Bitmap ditherCardShadowBitmap(Bitmap bitmap, int maxAlpha) {\
@@ -1412,6 +1672,9 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
 # 退出横向布局时释放缓存位图。
 sed -i '/^        int\[\] previousHorizontalPadding = sPreviousHorizontalPaddings\.remove(recyclerView);$/a\
         // Alice patch start 0102\
-        if (getEffectiveStyle() != STYLE_HORIZONTAL) clearCardShadowCache();\
+        if (getEffectiveStyle() != STYLE_HORIZONTAL) {\
+            restoreCardShadowLayer();\
+            clearCardShadowCache();\
+        }\
         // Alice patch end 0102
 ' "$path1"

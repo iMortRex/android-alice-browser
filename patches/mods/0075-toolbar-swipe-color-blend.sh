@@ -82,6 +82,13 @@ sed -i '/^    private void updateToolbarBackground(@ColorInt int color) {$/a\
         }\
         // Alice patch end 0075' "$path5"
 
+sed -i '/^    private void updateModernLocationBarColor(@ColorInt int color) {$/a\
+        // Alice patch start 0075\
+        if (mAliceSwipeColorLocked \&\& !mAliceApplyingSwipeColor) {\
+            return;\
+        }\
+        // Alice patch end 0075' "$path5"
+
 sed -i '/^        mToolbarBackground.setColor(color);$/i\
         // Alice patch start 0075\
         TraceEvent.begin("AliceSwipe.ToolbarPhone.background");\
@@ -121,6 +128,13 @@ sed -i '/^    public void setToolbarColorsForSwipe($/,/^    }$/ s|^        updat
         updateToolbarBackground(toolbarColor);\
         mAliceApplyingSwipeColor = false;\
         // Alice patch end 0075|' "$path5"
+
+sed -i '/^        updateModernLocationBarColor(locationBarColor);$/c\
+        // Alice patch start 0075\
+        mAliceApplyingSwipeColor = true;\
+        updateModernLocationBarColor(locationBarColor);\
+        mAliceApplyingSwipeColor = false;\
+        // Alice patch end 0075' "$path5"
 
 sed -i '/^    private void updateToolbarBackground(@ColorInt int color) {$/i\
     // Alice patch start 0075\
@@ -179,13 +193,14 @@ import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;\
 
 sed -i '/^import org\.chromium\.components\.browser_ui\.widget\.gesture\.SwipeGestureListener\.SwipeHandler;$/a\
 // Alice patch start 0075\
-import org.chromium.components.embedder_support.util.UrlUtilities;\
+import org.chromium.components.url_formatter.UrlFormatter;\
 // Alice patch end 0075' "$path6"
 
 sed -i '/^    private boolean mIsCompositorInitialized;$/a\
     // Alice patch start 0075\
     private boolean mAliceSwipeColorLocked;\
     private int mAliceSwipeToolbarColor;\
+    private boolean mAliceSwipeFadeRight;\
     private @Nullable TextView mAliceSwipeUrlBarView;\
     private @Nullable TextView mAliceSwipeTargetTextView;\
     private final int[] mAliceSwipeUrlBarLocation = new int[2];\
@@ -259,6 +274,22 @@ sed -i '/^    public int getToolbarBackgroundColor() {$/a\
 
 sed -i '/^    public int getToolbarBackgroundColor() {$/i\
     // Alice patch start 0075\
+    @Override\
+    public void setToolbarSwipeContentFade(boolean fadeRight) {\
+        mAliceSwipeFadeRight = fadeRight;\
+        if (!fadeRight) {\
+            removeCallbacks(mAliceSwipeContentRestore);\
+            restoreAliceSwipeContent();\
+            return;\
+        }\
+        prepareAliceSwipeContentOverlay();\
+        if (mAliceSwipeTargetTextView != null) {\
+            mAliceSwipeTargetTextView.setHorizontalFadingEdgeEnabled(fadeRight);\
+            mAliceSwipeTargetTextView.invalidate();\
+        }\
+    }\
+\
+    @Override\
     public void startToolbarSwipeContentCrossfade(\
             @Nullable Tab targetTab, @ColorInt int toolbarColor) {\
         removeCallbacks(mAliceSwipeContentRestore);\
@@ -311,7 +342,7 @@ sed -i '/^    public int getToolbarBackgroundColor() {$/i\
         if (searchText != null) return searchText;\
 \
         String displayUrl =\
-                UrlUtilities.stripTrailingSlash(UrlUtilities.stripScheme(targetUrl.getSpec()));\
+                UrlFormatter.formatUrlForDisplayOmitScheme(targetUrl.getSpec());\
         CharSequence displayText =\
                 UrlBarData.forUrlAndText(targetUrl, displayUrl).displayText;\
         SpannableString styledText = new SpannableString(displayText);\
@@ -337,7 +368,13 @@ sed -i '/^    public int getToolbarBackgroundColor() {$/i\
     }\
 \
     private TextView createAliceSwipeContentTextView(TextView urlBarView) {\
-        TextView textView = new TextView(getContext());\
+        TextView textView =\
+                new TextView(getContext()) {\
+                    @Override\
+                    protected float getRightFadingEdgeStrength() {\
+                        return mAliceSwipeFadeRight ? 1f : 0f;\
+                    }\
+                };\
         textView.setSingleLine(true);\
         textView.setMaxLines(1);\
         textView.setHorizontallyScrolling(true);\
@@ -373,6 +410,11 @@ sed -i '/^    public int getToolbarBackgroundColor() {$/i\
                 urlBarView.getLineSpacingExtra(), urlBarView.getLineSpacingMultiplier());\
         textView.setTextScaleX(urlBarView.getTextScaleX());\
         textView.getPaint().set(urlBarView.getPaint());\
+        updateAliceSwipeContentTextViewPadding(textView, urlBarView);\
+    }\
+\
+    private void updateAliceSwipeContentTextViewPadding(\
+            TextView textView, TextView urlBarView) {\
         textView.setPaddingRelative(\
                 urlBarView.getPaddingStart(),\
                 urlBarView.getPaddingTop(),\
@@ -384,6 +426,7 @@ sed -i '/^    public int getToolbarBackgroundColor() {$/i\
         TextView targetTextView = mAliceSwipeTargetTextView;\
         TextView urlBarView = mAliceSwipeUrlBarView;\
         if (targetTextView == null || urlBarView == null) return;\
+        updateAliceSwipeContentTextViewPadding(targetTextView, urlBarView);\
         urlBarView.getLocationInWindow(mAliceSwipeUrlBarLocation);\
         getLocationInWindow(mAliceSwipeContainerLocation);\
         int left = mAliceSwipeUrlBarLocation[0] - mAliceSwipeContainerLocation[0];\
@@ -404,8 +447,13 @@ sed -i '/^    public int getToolbarBackgroundColor() {$/i\
     public void setToolbarSwipeContentProgress(float progress) {\
         TextView urlBarView = mAliceSwipeUrlBarView;\
         TextView targetTextView = mAliceSwipeTargetTextView;\
-        if (urlBarView == null || targetTextView == null) return;\
+        if (urlBarView == null\
+                || targetTextView == null\
+                || targetTextView.getVisibility() != View.VISIBLE) {\
+            return;\
+        }\
         float clampedProgress = Math.max(0f, Math.min(1f, progress));\
+        updateAliceSwipeContentTextViewPadding(targetTextView, urlBarView);\
         if (clampedProgress == mAliceSwipeContentProgress) return;\
         mAliceSwipeContentProgress = clampedProgress;\
         urlBarView.setAlpha(1f - clampedProgress);\
@@ -421,10 +469,14 @@ sed -i '/^    public int getToolbarBackgroundColor() {$/i\
     private void restoreAliceSwipeContent() {\
         if (mAliceSwipeUrlBarView != null) {\
             mAliceSwipeUrlBarView.setAlpha(1f);\
+            mAliceSwipeUrlBarView.setHorizontalFadingEdgeEnabled(true);\
+            mAliceSwipeUrlBarView.requestLayout();\
+            mAliceSwipeUrlBarView.invalidate();\
         }\
         if (mAliceSwipeTargetTextView != null) {\
             mAliceSwipeTargetTextView.setVisibility(View.GONE);\
         }\
+        mAliceSwipeFadeRight = false;\
         mAliceSwipeContentProgress = -1f;\
     }\
 \
@@ -556,6 +608,8 @@ import org.chromium.chrome.browser.tab.Tab;\
 
 sed -i '/^    void setToolbarColorsForSwipe($/i\
     // Alice patch start 0075\
+    default void setToolbarSwipeContentFade(boolean fadeRight) {}\
+\
     default void startToolbarSwipeContentCrossfade(\
             @Nullable Tab targetTab, @ColorInt int toolbarColor) {}\
 \
@@ -735,6 +789,9 @@ sed -i '/^        List<Integer> visibleTabs = new ArrayList<>();$/i\
                     mFromTab == mLeftTab ? mRightTab : mLeftTab;\
             @Nullable Tab aliceFromTab = mTabModelSelector.getTabById(fromTabId);\
             @Nullable Tab aliceToTab = mTabModelSelector.getTabById(toTabId);\
+            if (mControlContainer != null) {\
+                mControlContainer.setToolbarSwipeContentFade(aliceToTab != null);\
+            }\
             if (aliceFromTab != null \&\& aliceToTab != null) {\
                 mAliceSwipeStartToolbarColor =\
                         mToolbarThemeColorProvider.getToolbarBackgroundColorForTab(\

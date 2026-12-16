@@ -61,6 +61,7 @@ path22="chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_u
 path23="chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubCoordinator.java"
 path24="chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/MultiThumbnailCardProvider.java"
 path25="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabListObserverManager.java"
+path26="chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0036' "$path1"; then
@@ -216,7 +217,7 @@ public final class AliceTabStackHelper {
     private static final float RIGHT_SCALE_AMPLITUDE = 0.025f;
 
     /** 竖直居中的微调：正数 = 整组卡片往下挪「可视区高度 × 这个比例」。 */
-    private static final float VERTICAL_BIAS_FRACTION = 0.035f;
+    private static final float VERTICAL_BIAS_FRACTION = 0.05f;
 
     /** 上滑关闭时左侧卡片的向右挤压幅度。 */
     private static final float SWIPE_PUSH_FRACTION = 0.8f;
@@ -458,10 +459,13 @@ public final class AliceTabStackHelper {
             RecyclerView recyclerView,
             BrowserControlsStateProvider browserControls,
             boolean reserveToolbar) {
-        final int contentHeight = getContentHeight(recyclerView, reserveToolbar);
         @Nullable Activity activity =
                 org.chromium.base.ContextUtils.activityFromContext(
                         recyclerView.getContext());
+        final int contentHeight =
+                activity == null
+                        ? getContentHeight(recyclerView, reserveToolbar)
+                        : getFullWindowContentHeightPx(activity);
         if (reserveToolbar && isAliceCompactWindow(activity)) {
             return Math.max(
                     0,
@@ -472,11 +476,31 @@ public final class AliceTabStackHelper {
                                             org.chromium.chrome.R.dimen
                                                     .toolbar_height_no_shadow));
         }
+        // 整个窗口比原卡片祖容器多包含一条 Hub 工具栏；扣回固定工具栏高度以保持卡片原尺寸。
+        final int aliceHubToolbarReserve =
+                activity != null && !isAliceCompactWindow(activity)
+                        ? recyclerView
+                                .getResources()
+                                .getDimensionPixelSize(
+                                        org.chromium.chrome.R.dimen
+                                                .toolbar_height_no_shadow)
+                        : 0;
         return Math.max(
                 0,
                 contentHeight
                         - getVisibleBrowserControlsHeight(
-                                recyclerView, browserControls));
+                                recyclerView, browserControls)
+                        - aliceHubToolbarReserve);
+    }
+
+    /** @return 整个窗口内容区高度，不依赖卡片祖容器高度。 */
+    private static int getFullWindowContentHeightPx(Activity activity) {
+        final View decorView = activity.getWindow().getDecorView();
+        final int fullWindowHeight =
+                decorView.getHeight() > 0
+                        ? decorView.getHeight()
+                        : activity.getResources().getDisplayMetrics().heightPixels;
+        return Math.max(0, fullWindowHeight - getWindowSystemBarsHeightPx(activity));
     }
 
     /** @return 卡片高度（px）：不含顶部工具栏和底部控制栏。 */
@@ -576,7 +600,6 @@ public final class AliceTabStackHelper {
 
     /** @return 状态栏、工具栏、hairline 和系统导航栏占用的总高度。 */
     private static int getWindowChromeHeightPx(Activity activity) {
-        final View rootView = activity.getWindow().getDecorView();
         android.content.res.Resources resources = activity.getResources();
         int toolbarHeight =
                 resources.getDimensionPixelSize(
@@ -584,6 +607,14 @@ public final class AliceTabStackHelper {
         int hairlineHeight =
                 resources.getDimensionPixelSize(
                         org.chromium.chrome.R.dimen.toolbar_hairline_height);
+        return getWindowSystemBarsHeightPx(activity)
+                + toolbarHeight
+                + hairlineHeight;
+    }
+
+    /** @return 状态栏和系统导航栏占用的总高度。 */
+    private static int getWindowSystemBarsHeightPx(Activity activity) {
+        final View rootView = activity.getWindow().getDecorView();
         int navigationBarHeight = 0;
         @Nullable View navigationBar =
                 rootView.findViewById(org.chromium.chrome.R.id.edge_to_edge_bottom_chin);
@@ -611,7 +642,7 @@ public final class AliceTabStackHelper {
         if (org.chromium.ui.UiUtils.isInMultiWindowOrNarrowWindow(activity)) {
             navigationBarHeight = 0;
         }
-        return statusBarHeight + toolbarHeight + hairlineHeight + navigationBarHeight;
+        return statusBarHeight + navigationBarHeight;
     }
 
     /** @return 当前实际占用网页高度的顶部和底部浏览器控制栏。 */
@@ -1903,11 +1934,8 @@ public final class AliceTabStackHelper {
             for (int i = 0; i < getChildCount(); i++) {
                 View child = getChildAt(i);
                 if (child == null) continue;
-                final int position = getPosition(child);
-                final float targetZ =
-                        position == RecyclerView.NO_POSITION ? 0f : position * 0.001f;
-                if (Math.abs(child.getTranslationZ() - targetZ) > 0.0001f) {
-                    child.setTranslationZ(targetZ);
+                if (Math.abs(child.getTranslationZ()) > 0.0001f) {
+                    child.setTranslationZ(0f);
                 }
             }
             mRecyclerView.requestLayout();
@@ -3329,11 +3357,9 @@ public final class AliceTabStackHelper {
                 if (!isTapAnimating(child)) {
                     applyLayoutChildTransform(child, effectiveDistance);
                 }
-                // 直接用当前 adapter 位置建立 Z 层级；拖拽中额外抬高，
-                // 松手时由 setStackDragActive 立即恢复当前位置的层级。
-                final float targetZ =
-                        position * 0.001f
-                                + (child == mReorderSelectedView ? 1f : 0f);
+                // 普通卡片的堆叠顺序由 ChildDrawingOrderCallback 控制，
+                // 保持 translationZ=0，避免硬件绘制时卡片盖住画布上的逐卡阴影。
+                final float targetZ = child == mReorderSelectedView ? 1f : 0f;
                 if (Math.abs(child.getTranslationZ() - targetZ) > 0.0001f) {
                     child.setTranslationZ(targetZ);
                 }
@@ -3988,6 +4014,44 @@ sed -i '/^    private final @Nullable Runnable mOnDragStateChangedListener;$/a\
     private int mAliceDragPosition = RecyclerView.NO_POSITION;\
     // Alice patch end 0036\
 ' "$path2"
+
+sed -i '/^    public boolean canDropOver(/,/^    }$/ s#^    }$#    }\
+\
+    @Override\
+    public RecyclerView.@Nullable ViewHolder chooseDropTarget(\
+            RecyclerView.ViewHolder selected,\
+            List<RecyclerView.ViewHolder> dropTargets,\
+            int curX,\
+            int curY) {\
+        // Alice patch start 0036\
+        if (AliceTabStackHelper.isStackLayout(mRecyclerViewSupplier.get())) {\
+            final int selectedLeft = selected.itemView.getLeft();\
+            final int dragOffset = curX - selectedLeft;\
+            if (dragOffset == 0) return null;\
+            final int direction = dragOffset > 0 ? 1 : -1;\
+            RecyclerView.@Nullable ViewHolder nearestTarget = null;\
+            int nearestDistance = Integer.MAX_VALUE;\
+            int nearestCenterDistance = Integer.MAX_VALUE;\
+            for (RecyclerView.ViewHolder target : dropTargets) {\
+                final int targetLeft = target.itemView.getLeft();\
+                final int targetOffset = targetLeft - selectedLeft;\
+                if (targetOffset * direction <= 0) continue;\
+                final int midpoint = selectedLeft + targetOffset / 2;\
+                if ((curX - midpoint) * direction < 0) continue;\
+                final int distance = Math.abs(targetLeft - curX);\
+                if (distance < nearestDistance\
+                        || (distance == nearestDistance\
+                                && Math.abs(targetOffset) < nearestCenterDistance)) {\
+                    nearestDistance = distance;\
+                    nearestCenterDistance = Math.abs(targetOffset);\
+                    nearestTarget = target;\
+                }\
+            }\
+            return nearestTarget;\
+        }\
+        // Alice patch end 0036\
+        return super.chooseDropTarget(selected, dropTargets, curX, curY);\
+    }#' "$path2"
 
 sed -i '/^        mSelectedTabIndex = toViewHolder.getAdapterPosition();$/i\
         // Alice patch start 0036\
@@ -6342,3 +6406,65 @@ sed -i '/^    private void resetState() {$/a\
 sed -i '/^    private void resetState() {$/,/^    }$/{
     s|^        mHubContainerView.removeView(mShrinkExpandImageView);$|        // Alice patch start 0036\n        // 仅横向样式在布局流程中延后删除预览层。\n        if (HubAnimationConstants.isAliceHorizontalStyle()\n                \&\& mHubContainerView.isInLayout()) {\n            final View aliceShrinkView = assumeNonNull(mShrinkExpandImageView);\n            final @Nullable View aliceFakeView = mFakeBottomControlsView;\n            mHubContainerView.post(\n                    () -> {\n                        removeAlicePreviewView(aliceShrinkView);\n                        removeAlicePreviewView(aliceFakeView);\n                    });\n            mShrinkExpandImageView.setImageBitmap(null);\n            mShrinkExpandImageView = null;\n            mFakeBottomControlsView = null;\n            return;\n        }\n        if (HubAnimationConstants.isAliceHorizontalStyle()) {\n            removeAlicePreviewView(mShrinkExpandImageView);\n        } else {\n            mHubContainerView.removeView(mShrinkExpandImageView);\n        }\n        // Alice patch end 0036|
 }' "$path11"
+
+# ---------- 16) HubLayout：返回浏览页时延后恢复真实标签，避免动画期间 WebView 抢帧 ----------
+sed -i '/^public class HubLayout extends Layout implements HubLayoutController, AppHeaderObserver {$/a\
+    // Alice patch start 0036\
+    private final Runnable mAliceDeferredReturnTabShow = this::showAliceDeferredReturnTab;\
+    private int mAliceDeferredReturnTabId = Tab.INVALID_TAB_ID;\
+    // Alice patch end 0036\
+' "$path26"
+
+sed -i '/^            super\.show(time, animate);$/a\
+            // Alice patch start 0036\
+            mRootView.removeCallbacks(mAliceDeferredReturnTabShow);\
+            mAliceDeferredReturnTabId = Tab.INVALID_TAB_ID;\
+            // Alice patch end 0036\
+' "$path26"
+
+sed -i '/^    public void destroy() {$/a\
+        // Alice patch start 0036\
+        mRootView.removeCallbacks(mAliceDeferredReturnTabShow);\
+        mAliceDeferredReturnTabId = Tab.INVALID_TAB_ID;\
+        // Alice patch end 0036\
+' "$path26"
+
+sed -i '/^        if (isStartingToHide()) return;$/a\
+        // Alice patch start 0036\
+        mRootView.removeCallbacks(mAliceDeferredReturnTabShow);\
+        mAliceDeferredReturnTabId = Tab.INVALID_TAB_ID;\
+        // Alice patch end 0036\
+' "$path26"
+
+sed -i 's|^                currentTab\.show(TabSelectionType\.FROM_USER);$|                // Alice patch start 0036\n                final @LayoutType int aliceNextLayoutType =\n                        mLayoutStateProvider.getNextLayoutType();\n                if (HubAnimationConstants.isAliceHorizontalStyle()\n                        \&\& aliceNextLayoutType == LayoutType.BROWSING) {\n                    mAliceDeferredReturnTabId = currentTab.getId();\n                } else {\n                    currentTab.show(TabSelectionType.FROM_USER);\n                }\n                // Alice patch end 0036|' "$path26"
+
+sed -i '/^            \/\/ Do this last so the Hub is ready to show again\.$/i\
+            // Alice patch start 0036\
+            if (mAliceDeferredReturnTabId != Tab.INVALID_TAB_ID) {\
+                mRootView.removeCallbacks(mAliceDeferredReturnTabShow);\
+                mRootView.post(mAliceDeferredReturnTabShow);\
+            }\
+            // Alice patch end 0036\
+' "$path26"
+
+sed -i '/^    private void hideCurrentTab() {$/i\
+    // Alice patch start 0036\
+    private void showAliceDeferredReturnTab() {\
+        final int aliceTabId = mAliceDeferredReturnTabId;\
+        mAliceDeferredReturnTabId = Tab.INVALID_TAB_ID;\
+        @Nullable TabModelSelector aliceTabModelSelector = mTabModelSelector;\
+        if (aliceTabId == Tab.INVALID_TAB_ID\
+                || aliceTabModelSelector == null\
+                || mLayoutStateProvider.getActiveLayoutType() != LayoutType.BROWSING\
+                || mRootView.getVisibility() == View.VISIBLE) {\
+            return;\
+        }\
+        if (aliceTabModelSelector.getCurrentTabId() != aliceTabId) return;\
+        @Nullable Tab aliceTab = aliceTabModelSelector.getCurrentTab();\
+        if (aliceTab != null \&\& aliceTab.isHidden()) {\
+            aliceTab.show(TabSelectionType.FROM_USER);\
+        }\
+    }\
+    // Alice patch end 0036\
+\
+' "$path26"

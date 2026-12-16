@@ -59,7 +59,21 @@ sed -i '/^        mIsDestroyed = true;$/a\
 # 返回 BROWSING 时解除 Hub viewport 冻结。
 sed -i '/^                        if (layoutType == LayoutType\.BROWSING) {$/a\
                             // Alice patch start 0070\
-                            mCompositorViewHolder.setAliceHubViewportTransition(false);\
+                            if (HubAnimationConstants.isAliceHorizontalStyle()) {\
+                                mCompositorViewHolder.post(\
+                                        () -> {\
+                                            if (!mIsDestroyed\
+                                                    \&\& mLayoutStateProvider != null\
+                                                    \&\& mLayoutStateProvider\
+                                                                    .getActiveLayoutType()\
+                                                            == LayoutType.BROWSING) {\
+                                                mCompositorViewHolder\
+                                                        .setAliceHubViewportTransition(false);\
+                                            }\
+                                        });\
+                            } else {\
+                                mCompositorViewHolder.setAliceHubViewportTransition(false);\
+                            }\
                             // Alice patch end 0070\
 ' "$path1"
 

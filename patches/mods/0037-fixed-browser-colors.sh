@@ -82,6 +82,9 @@ path31="components/messages/android/internal/java/res/layout/message_banner_view
 # 网页加载进度条
 path32="chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/ToolbarProgressBar.java"
 
+# 标签管理页网格卡片背景
+path33="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabGridViewBinder.java"
+
 # 检测是否已应用
 if grep -q 'Alice patch start 0037' "$path1"; then
     exit 100
@@ -117,6 +120,7 @@ sed -i '/^    <style name="ThemeOverlay\.BrowserUI\.DynamicColors" parent="Theme
         <item name="android:textColorHighlight">@color/text_highlight_color</item>\
         <item name="android:textColorHint">@color/default_text_color_hint_list</item>\
     </style>\
+    <style name="ThemeOverlay.BrowserUI.DefaultThemeColor" parent="ThemeOverlay.Material3Expressive.DynamicColors.DayNight" />\
     <!-- Alice patch end 0037 -->' "$path1"
 
 # 2) 每个 Chrome Activity 都主动应用固定 Surface Overlay，而不依赖生成主题是否覆盖目标属性。
@@ -470,6 +474,7 @@ sed -i '/^        super\.onBindViewHolder(holder);$/a\
 sed -i '/^import com\.google\.android\.material\.color\.MaterialColors;$/c\
 // Alice patch start 0037\
 import com.google.android.material.color.DynamicColors;\
+    import com.google.android.material.color.DynamicColorsOptions;\
 import com.google.android.material.color.MaterialColors;\
 // Alice patch end 0037' "$path25"
 
@@ -481,8 +486,18 @@ sed -i '/^    private static void updateCursorAndSelectHandleColor(UrlBar view, 
         final Drawable textSelectHandleLeft = assumeNonNull(view.getTextSelectHandleLeft());\
         final Drawable textSelectHandleRight = assumeNonNull(view.getTextSelectHandleRight());\
 \
+        final int dynamicThemeOverlay =\
+                org.chromium.components.browser_ui.styles.R.style\
+                        .ThemeOverlay_BrowserUI_DefaultThemeColor;\
         final android.content.Context dynamicContext =\
-                DynamicColors.wrapContextIfAvailable(view.getContext());\
+                DynamicColors.isDynamicColorAvailable()\
+                        ? DynamicColors.wrapContextIfAvailable(\
+                                view.getContext(),\
+                                new DynamicColorsOptions.Builder()\
+                                        .setThemeOverlay(dynamicThemeOverlay)\
+                                        .build())\
+                        : new android.view.ContextThemeWrapper(\
+                                view.getContext(), dynamicThemeOverlay);\
         final @ColorInt int cursorColor = view.getCurrentTextColor();\
         final @ColorInt int handleColor =\
                 useIncognitoColors\
@@ -695,4 +710,23 @@ sed -i '/^        mThemeColor = color;$/a\
             return;\
         }\
         // Alice patch end 0037' "$path32"
+
+# 33) 浅色默认网格卡片使用 high；横向样式继续使用 bright。
+sed -i '/^        final @ColorInt int backgroundColor =$/,/^                        cardView\.getContext(), isIncognito, isSelected, colorId\);$/c\
+        // Alice patch start 0037\
+        @ColorInt int backgroundColor =\
+                TabCardThemeUtil.getCardViewBackgroundColor(\
+                        cardView.getContext(), isIncognito, isSelected, colorId);\
+        if (!isIncognito\
+                && !org.chromium.ui.util.ColorUtils.inNightMode(cardView.getContext())\
+                && AliceTabStackHelper.getEffectiveStyle()\
+                        != AliceTabStackHelper.STYLE_HORIZONTAL\
+                && (isSelected || colorId == null)) {\
+            backgroundColor =\
+                    cardView.getContext()\
+                            .getColor(\
+                                    org.chromium.components.browser_ui.styles.R.color\
+                                            .alice_fixed_browser_surface_high);\
+        }\
+        // Alice patch end 0037' "$path33"
 

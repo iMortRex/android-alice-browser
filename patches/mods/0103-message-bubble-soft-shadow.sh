@@ -76,8 +76,8 @@ sed -i '/^    private @Nullable Supplier<Boolean> mIsWithinTapProtectionPeriodSu
     // Alice patch start 0103\
     private static final float ALICE_MESSAGE_SHADOW_RADIUS_DP = 34f;\
     private static final float ALICE_MESSAGE_SHADOW_BITMAP_SCALE = 0.25f;\
-    private static final int ALICE_MESSAGE_SHADOW_ALPHA_PERCENT_LIGHT = 8;\
-    private static final int ALICE_MESSAGE_SHADOW_ALPHA_PERCENT_DARK = 18;\
+    private static final int ALICE_MESSAGE_SHADOW_ALPHA_PERCENT_LIGHT = 12;\
+    private static final int ALICE_MESSAGE_SHADOW_ALPHA_PERCENT_DARK = 24;\
     private static final int[] ALICE_MESSAGE_SHADOW_DITHER = {\
             0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5\
     };\
