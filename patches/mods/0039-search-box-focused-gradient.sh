@@ -121,14 +121,27 @@ sed -i '/^    private void updateToolbarBackground(@ColorInt int color) {$/i\
             mAliceSearchPageBackgroundColor = color;\
             mAliceSearchPageBackgroundWidth = width;\
             mAliceSearchPageBackgroundHeight = height;\
+            final int stopCount = 64;\
+            int[] colors = new int[stopCount + 1];\
+            float[] positions = new float[stopCount + 1];\
+            for (int i = 0; i <= stopCount; i++) {\
+                float t = (float) i / stopCount;\
+                float warped = (float) Math.pow(t, 1.3f);\
+                float fade = warped * warped * (3f - 2f * warped);\
+                float alpha = 1f - fade;\
+                colors[i] =\
+                        ColorUtils.setAlphaComponent(\
+                                color, Math.round(255f * alpha));\
+                positions[i] = t;\
+            }\
             mAliceSearchPageBackgroundShader =\
                     new LinearGradient(\
                             0,\
                             0,\
                             0,\
                             height,\
-                            color,\
-                            color \& 0x00FFFFFF,\
+                            colors,\
+                            positions,\
                             Shader.TileMode.CLAMP);\
         }\
         int saveCount = canvas.saveLayer(0, 0, width, height, null);\

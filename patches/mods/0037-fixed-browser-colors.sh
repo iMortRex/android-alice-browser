@@ -85,6 +85,9 @@ path32="chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/t
 # 标签管理页网格卡片背景
 path33="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabGridViewBinder.java"
 
+# 下载位置对话框中的“不再显示”复选框
+path34="chrome/browser/download/android/java/res/layout/download_location_dialog.xml"
+
 # 检测是否已应用
 if grep -q 'Alice patch start 0037' "$path1"; then
     exit 100
@@ -729,4 +732,21 @@ sed -i '/^        final @ColorInt int backgroundColor =$/,/^                    
                                             .alice_fixed_browser_surface_high);\
         }\
         // Alice patch end 0037' "$path33"
+
+# 34) 下载位置对话框中的“不再显示”复选框勾选图标使用固定主文本色。
+sed -i '/^        <CheckBox$/,/^            style="@style\/DefaultCheckboxStyle"\/>$/c\
+        <!-- Alice patch start 0037 -->\
+        <CheckBox\
+            android:id="@+id\/show_again_checkbox"\
+            android:layout_width="match_parent"\
+            android:layout_height="wrap_content"\
+            android:layout_marginTop="@dimen\/download_dialog_checkbox_margin_top"\
+            android:layout_marginStart="@dimen\/download_dialog_checkbox_margin_start"\
+            android:text="@string\/download_location_dialog_checkbox"\
+            android:background="@android:color\/transparent"\
+            android:button="@drawable\/mtrl_ic_checkbox_unchecked"\
+            app:buttonIcon="@drawable\/mtrl_checkbox_button_icon"\
+            app:buttonIconTint="@color\/alice_fixed_browser_text"\
+            style="@style\/DefaultCheckboxStyle"\/>\
+        <!-- Alice patch end 0037 -->' "$path34"
 
