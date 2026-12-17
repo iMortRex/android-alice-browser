@@ -14,6 +14,7 @@ path3="chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/
 path4="chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubPaneHostView.java"
 path5="chrome/browser/hub/android/java/src/org/chromium/chrome/browser/hub/HubAnimationConstants.java"
 path6="chrome/browser/hub/android/java/src/org/chromium/chrome/browser/hub/ShrinkExpandImageView.java"
+path7="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabListContainerViewBinder.java"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0102' "$path1"; then
@@ -153,6 +154,22 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
                     state.paneHostContainer.setBackground(latestBackground);\
                 }\
             }\
+            final @Nullable AliceBottomToolbarState bottomToolbarState =\
+                    state.bottomToolbarState;\
+            if (state.paneHostLayoutParams\
+                    instanceof ViewGroup.MarginLayoutParams paneHostMarginParams) {\
+                paneHostMarginParams.bottomMargin = state.paneHostBottomMargin;\
+            }\
+            if (bottomToolbarState != null) {\
+                state.cardLayer.removeView(bottomToolbarState.toolbar);\
+                bottomToolbarState.parent.addView(\
+                        bottomToolbarState.toolbar,\
+                        Math.min(\
+                                bottomToolbarState.index,\
+                                bottomToolbarState.parent.getChildCount()),\
+                        bottomToolbarState.layoutParams);\
+                bottomToolbarState.toolbar.setTag(bottomToolbarState.tag);\
+            }\
             state.cardLayer.removeView(state.paneHostContainer);\
             state.cardLayer.removeView(state.toolbarParent);\
             if (state.cardLayer.getParent() instanceof ViewGroup cardLayerParent) {\
@@ -202,6 +219,8 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
         @Nullable View paneHostView =\
                 mContainerView.findViewById(R.id.hub_pane_host_container);\
         @Nullable View hubToolbar = mContainerView.findViewById(R.id.hub_toolbar);\
+        @Nullable View hubBottomToolbar =\
+                mContainerView.findViewById(R.id.hub_bottom_toolbar);\
         if (!(paneHostView instanceof ViewGroup paneHostContainer)\
                 || hubToolbar == null\
                 || !(paneHostContainer.getParent() instanceof FrameLayout hubMain)\
@@ -223,6 +242,29 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
                 || toolbarParentLayoutParams == null) {\
             return;\
         }\
+        final int paneHostBottomMargin =\
+                paneHostLayoutParams instanceof ViewGroup.MarginLayoutParams paneHostMargins\
+                        ? paneHostMargins.bottomMargin\
+                        : 0;\
+        final @Nullable AliceBottomToolbarState bottomToolbarState;\
+        if (hubBottomToolbar != null\
+                && hubBottomToolbar.getParent() == paneHostContainer) {\
+            final int bottomToolbarIndex =\
+                    paneHostContainer.indexOfChild(hubBottomToolbar);\
+            final ViewGroup.@Nullable LayoutParams bottomToolbarLayoutParams =\
+                    hubBottomToolbar.getLayoutParams();\
+            bottomToolbarState =\
+                    bottomToolbarIndex >= 0 && bottomToolbarLayoutParams != null\
+                            ? new AliceBottomToolbarState(\
+                                    hubBottomToolbar,\
+                                    paneHostContainer,\
+                                    bottomToolbarIndex,\
+                                    bottomToolbarLayoutParams,\
+                                    hubBottomToolbar.getTag())\
+                            : null;\
+        } else {\
+            bottomToolbarState = null;\
+        }\
         final @Nullable Drawable paneFrameBackground =\
                 paneFrame == null ? null : paneFrame.getBackground();\
         final @Nullable Drawable paneHostBackground =\
@@ -238,6 +280,10 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
             cardLayer.setBackground(paneHostBackground);\
         }\
         paneHostContainer.setBackground(null);\
+        if (paneHostLayoutParams\
+                instanceof ViewGroup.MarginLayoutParams paneHostMarginParams) {\
+            paneHostMarginParams.bottomMargin = 0;\
+        }\
         final AliceCardShadowLayerState state =\
                 new AliceCardShadowLayerState(\
                         cardLayer,\
@@ -251,6 +297,7 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
                         paneHostContainer.isFocusable(),\
                         paneHostContainer.getClipChildren(),\
                         paneHostContainer.getClipToPadding(),\
+                        paneHostBottomMargin,\
                         paneFrameBackground,\
                         backgroundFromPaneFrame,\
                         toolbarParent,\
@@ -265,7 +312,8 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
                         toolbarParent.getTranslationZ(),\
                         hubToolbar,\
                         hubToolbar.getTag(),\
-                        paneFrame);\
+                        paneFrame,\
+                        bottomToolbarState);\
         paneHostContainer.setId(View.NO_ID);\
         cardLayer.setId(R.id.hub_pane_host_container);\
         cardLayer.setTag("alice_hub_background_host");\
@@ -281,6 +329,9 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
         toolbarParent.setClipChildren(false);\
         toolbarParent.setClipToPadding(false);\
         toolbarParent.setTranslationZ(0f);\
+        if (bottomToolbarState != null) {\
+            bottomToolbarState.parent.removeView(bottomToolbarState.toolbar);\
+        }\
         hubMain.removeView(paneHostContainer);\
         toolbarParentParent.removeView(toolbarParent);\
         final FrameLayout.LayoutParams rootParams =\
@@ -294,8 +345,53 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
                         FrameLayout.LayoutParams.WRAP_CONTENT);\
         toolbarParams.gravity = android.view.Gravity.BOTTOM;\
         cardLayer.addView(toolbarParent, 0, toolbarParams);\
-        cardLayer.addView(paneHostContainer, 1, paneHostLayoutParams);\
+        int cardChildIndex = 1;\
+        if (bottomToolbarState != null) {\
+            final View bottomToolbar = bottomToolbarState.toolbar;\
+            final FrameLayout.LayoutParams bottomToolbarParams =\
+                    new FrameLayout.LayoutParams(\
+                            bottomToolbarState.layoutParams.width,\
+                            bottomToolbarState.layoutParams.height);\
+            bottomToolbarParams.gravity = android.view.Gravity.BOTTOM;\
+            bottomToolbarParams.bottomMargin = paneHostBottomMargin;\
+            bottomToolbar.setTag("alice_hub_bottom_toolbar");\
+            cardLayer.addView(bottomToolbar, cardChildIndex++, bottomToolbarParams);\
+        }\
+        cardLayer.addView(paneHostContainer, cardChildIndex, paneHostLayoutParams);\
+        int initialBottomPadding = paneHostBottomMargin;\
+        if (bottomToolbarState != null) {\
+            initialBottomPadding +=\
+                    Math.max(\
+                            bottomToolbarState.toolbar.getHeight(),\
+                            bottomToolbarState.toolbar.getMeasuredHeight());\
+        }\
+        setAliceStackRecyclerBottomPadding(mContainerView, initialBottomPadding);\
         mAliceCardShadowLayerState = state;\
+    }\
+\
+    private static void setAliceStackRecyclerBottomPadding(\
+            View view, int bottomPadding) {\
+        if ("alice_stack_recycler_view".equals(view.getTag())) {\
+            if (view.getPaddingBottom() != bottomPadding) {\
+                view.setPadding(\
+                        view.getPaddingLeft(),\
+                        view.getPaddingTop(),\
+                        view.getPaddingRight(),\
+                        bottomPadding);\
+            }\
+            if (view instanceof ViewGroup clipGroup\
+                    && clipGroup.getClipToPadding()) {\
+                clipGroup.setClipToPadding(false);\
+            }\
+            return;\
+        }\
+        if (!(view instanceof ViewGroup group)) return;\
+        for (int i = 0; i < group.getChildCount(); i++) {\
+            View child = group.getChildAt(i);\
+            if (child != null) {\
+                setAliceStackRecyclerBottomPadding(child, bottomPadding);\
+            }\
+        }\
     }\
 \
     private static final class AliceCardShadowLayerState {\
@@ -310,6 +406,7 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
         final boolean paneHostFocusable;\
         final boolean paneHostClipChildren;\
         final boolean paneHostClipToPadding;\
+        final int paneHostBottomMargin;\
         final @Nullable Drawable paneFrameBackground;\
         final boolean backgroundFromPaneFrame;\
         final ViewGroup toolbarParent;\
@@ -325,6 +422,7 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
         final View hubToolbar;\
         final @Nullable Object hubToolbarTag;\
         final @Nullable View paneFrame;\
+        final @Nullable AliceBottomToolbarState bottomToolbarState;\
 \
         AliceCardShadowLayerState(\
                 FrameLayout cardLayer,\
@@ -338,6 +436,7 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
                 boolean paneHostFocusable,\
                 boolean paneHostClipChildren,\
                 boolean paneHostClipToPadding,\
+                int paneHostBottomMargin,\
                 @Nullable Drawable paneFrameBackground,\
                 boolean backgroundFromPaneFrame,\
                 ViewGroup toolbarParent,\
@@ -352,7 +451,8 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
                 float toolbarParentTranslationZ,\
                 View hubToolbar,\
                 @Nullable Object hubToolbarTag,\
-                @Nullable View paneFrame) {\
+                @Nullable View paneFrame,\
+                @Nullable AliceBottomToolbarState bottomToolbarState) {\
             this.cardLayer = cardLayer;\
             this.paneHostContainer = paneHostContainer;\
             this.paneHostParent = paneHostParent;\
@@ -364,6 +464,7 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
             this.paneHostFocusable = paneHostFocusable;\
             this.paneHostClipChildren = paneHostClipChildren;\
             this.paneHostClipToPadding = paneHostClipToPadding;\
+            this.paneHostBottomMargin = paneHostBottomMargin;\
             this.paneFrameBackground = paneFrameBackground;\
             this.backgroundFromPaneFrame = backgroundFromPaneFrame;\
             this.toolbarParent = toolbarParent;\
@@ -379,6 +480,28 @@ sed -i '/^    \/\*\* Removes the hub from the layout tree and cleans up resource
             this.hubToolbar = hubToolbar;\
             this.hubToolbarTag = hubToolbarTag;\
             this.paneFrame = paneFrame;\
+            this.bottomToolbarState = bottomToolbarState;\
+        }\
+    }\
+\
+    private static final class AliceBottomToolbarState {\
+        final View toolbar;\
+        final ViewGroup parent;\
+        final int index;\
+        final ViewGroup.LayoutParams layoutParams;\
+        final @Nullable Object tag;\
+\
+        AliceBottomToolbarState(\
+                View toolbar,\
+                ViewGroup parent,\
+                int index,\
+                ViewGroup.LayoutParams layoutParams,\
+                @Nullable Object tag) {\
+            this.toolbar = toolbar;\
+            this.parent = parent;\
+            this.index = index;\
+            this.layoutParams = layoutParams;\
+            this.tag = tag;\
         }\
     }\
     // Alice patch end 0102\
@@ -408,44 +531,55 @@ sed -i '/^    public boolean onInterceptTouchEvent(MotionEvent motionEvent) {$/i
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {\
             final @Nullable View aliceBackgroundHost =\
                     getRootView().findViewWithTag("alice_hub_background_host");\
-            final @Nullable View aliceToolbar =\
-                    aliceBackgroundHost == null\
-                            ? null\
-                            : getRootView().findViewWithTag("alice_hub_toolbar");\
-            if (aliceToolbar != null && aliceToolbar.isShown()) {\
-                final int[] aliceLocation = new int[2];\
-                aliceToolbar.getLocationOnScreen(aliceLocation);\
-                final float aliceRawX = event.getRawX();\
-                final float aliceRawY = event.getRawY();\
-                final boolean insideToolbar =\
-                        aliceRawX >= aliceLocation[0]\
-                                && aliceRawX < aliceLocation[0] + aliceToolbar.getWidth()\
-                                && aliceRawY >= aliceLocation[1]\
-                                && aliceRawY < aliceLocation[1] + aliceToolbar.getHeight();\
-                android.util.Log.i(\
-                        "AliceShadow",\
-                        "paneTouchDown raw="\
-                                + aliceRawX\
-                                + ","\
-                                + aliceRawY\
-                                + " toolbarBounds="\
-                                + aliceLocation[0]\
-                                + ","\
-                                + aliceLocation[1]\
-                                + "-"\
-                                + (aliceLocation[0] + aliceToolbar.getWidth())\
-                                + ","\
-                                + (aliceLocation[1] + aliceToolbar.getHeight())\
-                                + " paneYield="\
-                                + insideToolbar);\
-                if (insideToolbar) return false;\
+            if (aliceBackgroundHost != null\
+                    && (isAliceTouchInsideToolbar(\
+                                    aliceBackgroundHost,\
+                                    event,\
+                                    "alice_hub_toolbar")\
+                            || isAliceTouchInsideToolbar(\
+                                    aliceBackgroundHost,\
+                                    event,\
+                                    "alice_hub_bottom_toolbar"))) {\
+                return false;\
             }\
         }\
         return super.dispatchTouchEvent(event);\
     }\
+\
+    private static boolean isAliceTouchInsideToolbar(\
+            View backgroundHost, MotionEvent event, String tag) {\
+        final @Nullable View toolbar =\
+                backgroundHost.findViewWithTag(tag);\
+        if (toolbar == null || !toolbar.isShown()) return false;\
+        final int[] location = new int[2];\
+        toolbar.getLocationOnScreen(location);\
+        final float rawX = event.getRawX();\
+        final float rawY = event.getRawY();\
+        return rawX >= location[0]\
+                && rawX < location[0] + toolbar.getWidth()\
+                && rawY >= location[1]\
+                && rawY < location[1] + toolbar.getHeight();\
+    }\
     @Override\
     // Alice patch end 0102\
 ' "$path4"
+
+# 横向 RecyclerView 的实际边界延伸到按钮区，由阴影层维护底部 padding 与裁剪状态。
+sed -i 's|^            recyclerView\.setPadding(left, top, right, bottom);$|            // Alice patch start 0102\
+            if (!"alice_stack_recycler_view".equals(\
+                    recyclerView.getTag())) {\
+                recyclerView.setPadding(left, top, right, bottom);\
+            }\
+            // Alice patch end 0102|' "$path7"
+
+sed -i 's|^            recyclerView\.setClipToPadding(model\.get(IS_CLIP_TO_PADDING));$|            // Alice patch start 0102\
+            if ("alice_stack_recycler_view".equals(\
+                    recyclerView.getTag())) {\
+                recyclerView.setClipToPadding(false);\
+            } else {\
+                recyclerView.setClipToPadding(model.get(IS_CLIP_TO_PADDING));\
+            }\
+            // Alice patch end 0102|' "$path7"
 
 sed -i '/^import android\.graphics\.Matrix;$/a\
 // Alice patch start 0102\
@@ -791,6 +925,8 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
     private static boolean sAliceCardShadowCacheValidated;\
     private static final WeakHashMap<ViewGroup, AliceCardShadowViewState>\
             sAliceCardShadowAncestorStates = new WeakHashMap<>();\
+    private static final WeakHashMap<RecyclerView, AliceCardShadowRecyclerViewState>\
+            sAliceCardShadowRecyclerViewStates = new WeakHashMap<>();\
 \
     private static final class AliceCardShadowViewState {\
         final @Nullable Drawable background;\
@@ -810,6 +946,18 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
             this.restoreClickable = restoreClickable;\
             this.clipChildren = group.getClipChildren();\
             this.clipToPadding = group.getClipToPadding();\
+        }\
+    }\
+\
+    private static final class AliceCardShadowRecyclerViewState {\
+        final @Nullable Object tag;\
+        final int paddingBottom;\
+        final boolean clipToPadding;\
+\
+        AliceCardShadowRecyclerViewState(RecyclerView recyclerView) {\
+            this.tag = recyclerView.getTag();\
+            this.paddingBottom = recyclerView.getPaddingBottom();\
+            this.clipToPadding = recyclerView.getClipToPadding();\
         }\
     }\
 \
@@ -899,8 +1047,19 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
     }\
 \
     private static void prepareCardShadowLayer(RecyclerView recyclerView) {\
+        saveCardShadowRecyclerViewState(recyclerView);\
         prepareCardShadowLayerNow(recyclerView);\
         recyclerView.post(() -> prepareCardShadowLayerNow(recyclerView));\
+    }\
+\
+    private static void saveCardShadowRecyclerViewState(\
+            RecyclerView recyclerView) {\
+        if (!sAliceCardShadowRecyclerViewStates.containsKey(recyclerView)) {\
+            sAliceCardShadowRecyclerViewStates.put(\
+                    recyclerView,\
+                    new AliceCardShadowRecyclerViewState(recyclerView));\
+        }\
+        recyclerView.setTag("alice_stack_recycler_view");\
     }\
 \
     private static boolean isCardShadowLayoutInProgress(View view) {\
@@ -953,6 +1112,23 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
         sAliceCardShadowAncestorStates.clear();\
     }\
 \
+    private static void restoreCardShadowRecyclerViewStates() {\
+        for (final RecyclerView recyclerView :\
+                sAliceCardShadowRecyclerViewStates.keySet()) {\
+            final @Nullable AliceCardShadowRecyclerViewState state =\
+                    sAliceCardShadowRecyclerViewStates.get(recyclerView);\
+            if (state == null) continue;\
+            recyclerView.setPadding(\
+                    recyclerView.getPaddingLeft(),\
+                    recyclerView.getPaddingTop(),\
+                    recyclerView.getPaddingRight(),\
+                    state.paddingBottom);\
+            recyclerView.setClipToPadding(state.clipToPadding);\
+            recyclerView.setTag(state.tag);\
+        }\
+        sAliceCardShadowRecyclerViewStates.clear();\
+    }\
+\
     private static void prepareCardShadowLayerNow(RecyclerView recyclerView) {\
         if (!isStackLayout(recyclerView)) return;\
         if (isCardShadowLayoutInProgress(recyclerView)) {\
@@ -987,6 +1163,7 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
 \
     private static void restoreCardShadowLayer() {\
         restoreCardShadowAncestorStates();\
+        restoreCardShadowRecyclerViewStates();\
         HubAnimationConstants.setAliceCardShadowLayerEnabled(false);\
     }\
 \

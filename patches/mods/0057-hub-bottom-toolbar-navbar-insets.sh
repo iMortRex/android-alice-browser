@@ -77,6 +77,8 @@ sed -i '/^        \/\/ Alice patch end 0027$/{n;a\
         }\
     }\
 \
+    // Alice patch end 0057\
+\
     // Alice patch start 0057\
     private void constrainAliceCardHostToBottomToolbar(View bottomToolbar) {\
         View toolbarContainer = bottomToolbar;\
@@ -108,6 +110,39 @@ sed -i '/^        \/\/ Alice patch end 0027$/{n;a\
                                 toolbarParentLocation[1]\
                                         + toolbarParent.getHeight()\
                                         - toolbarLocation[1]);\
+                if ("alice_hub_background_host".equals(\
+                        toolbarParent.getTag())) {\
+                    if (marginParams.bottomMargin != 0) {\
+                        marginParams.bottomMargin = 0;\
+                        cardHostContainer.setLayoutParams(marginParams);\
+                    }\
+                    int cardHostBottomPadding = bottomMargin;\
+                    for (int j = 0; j < toolbarParent.getChildCount(); j++) {\
+                        View bottomToolbarView = toolbarParent.getChildAt(j);\
+                        if (bottomToolbarView == null\
+                                || !"alice_hub_bottom_toolbar".equals(\
+                                        bottomToolbarView.getTag())\
+                                || bottomToolbarView.getVisibility() == View.GONE) {\
+                            continue;\
+                        }\
+                        android.view.ViewGroup.LayoutParams bottomToolbarLayoutParams =\
+                                bottomToolbarView.getLayoutParams();\
+                        if (bottomToolbarLayoutParams\
+                                instanceof android.view.ViewGroup.MarginLayoutParams\
+                                        bottomToolbarMarginParams) {\
+                            if (bottomToolbarMarginParams.bottomMargin != bottomMargin) {\
+                                bottomToolbarMarginParams.bottomMargin = bottomMargin;\
+                                bottomToolbarView.setLayoutParams(\
+                                        bottomToolbarMarginParams);\
+                            }\
+                        }\
+                        cardHostBottomPadding +=\
+                                Math.max(0, bottomToolbarView.getHeight());\
+                    }\
+                    applyAliceStackRecyclerBottomPadding(\
+                            cardHostContainer, cardHostBottomPadding);\
+                    return;\
+                }\
                 if (marginParams.bottomMargin != bottomMargin) {\
                     marginParams.bottomMargin = bottomMargin;\
                     cardHostContainer.setLayoutParams(marginParams);\
@@ -115,6 +150,31 @@ sed -i '/^        \/\/ Alice patch end 0027$/{n;a\
                 return;\
             }\
             toolbarContainer = toolbarParent;\
+        }\
+    }\
+\
+    private static void applyAliceStackRecyclerBottomPadding(\
+            View view, int bottomPadding) {\
+        if ("alice_stack_recycler_view".equals(view.getTag())) {\
+            if (view.getPaddingBottom() != bottomPadding) {\
+                view.setPadding(\
+                        view.getPaddingLeft(),\
+                        view.getPaddingTop(),\
+                        view.getPaddingRight(),\
+                        bottomPadding);\
+            }\
+            if (view instanceof android.view.ViewGroup clipGroup\
+                    && clipGroup.getClipToPadding()) {\
+                clipGroup.setClipToPadding(false);\
+            }\
+            return;\
+        }\
+        if (!(view instanceof android.view.ViewGroup group)) return;\
+        for (int i = 0; i < group.getChildCount(); i++) {\
+            View child = group.getChildAt(i);\
+            if (child != null) {\
+                applyAliceStackRecyclerBottomPadding(child, bottomPadding);\
+            }\
         }\
     }\
     // Alice patch end 0057
