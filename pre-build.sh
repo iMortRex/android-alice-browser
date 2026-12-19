@@ -130,7 +130,6 @@ mkdir -p out/Release
 SIGNED_APK="out/Release/$VERSION-arm64-v8a.apk"
 sign_apk "$APK" "$SIGNED_APK"
 echo "已签名: $SIGNED_APK"
-play_sound "/mnt/c/Windows/Media/Windows Unlock.wav"
 
 # 找 APK
 APK="$CHROMIUM/$SIGNED_APK"
@@ -143,7 +142,9 @@ if [ -f "$APK" ]; then
     echo "正在安装"
     adb.exe -d install -r "$APK"
     echo "安装完成"
+    play_sound "/mnt/c/Windows/Media/Windows Unlock.wav"
 else
     echo "编译失败：找不到 APK"
+    play_sound "/mnt/c/Windows/Media/Windows Critical Stop.wav"
     exit 1
 fi
