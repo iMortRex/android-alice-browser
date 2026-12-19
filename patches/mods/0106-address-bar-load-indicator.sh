@@ -70,6 +70,7 @@ sed -i '/^import android\.graphics\.drawable\.Drawable;$/i\
 // Alice patch start 0106\
 import android.graphics.Canvas;\
 import android.graphics.Paint;\
+import android.graphics.Path;\
 import android.graphics.RectF;\
 // Alice patch end 0106' "$path2"
 
@@ -432,9 +433,12 @@ sed -i '/^}$/i\
 \
         private final float mSlotWidthPx;\
         private final IntSupplier mTextColorSupplier;\
+        private final float mBackgroundVerticalInsetPx;\
+        private final float mBackgroundCornerRadiusPx;\
         private final Paint mRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);\
         private final Paint mGlyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);\
         private final RectF mRingBounds = new RectF();\
+        private final Path mClipPath = new Path();\
         private @Nullable ValueAnimator mPresenceAnimator;\
         private @Nullable ValueAnimator mCompletionAnimator;\
         private @Nullable AlicePresenceListener mPresenceListener;\
@@ -479,6 +483,12 @@ sed -i '/^}$/i\
             super(context);\
             mSlotWidthPx = slotWidthPx;\
             mTextColorSupplier = textColorSupplier;\
+            Resources resources = context.getResources();\
+            mBackgroundVerticalInsetPx =\
+                    resources.getDimension(R.dimen.location_bar_vertical_margin);\
+            mBackgroundCornerRadiusPx =\
+                    resources.getDimension(\
+                            R.dimen.modern_toolbar_background_corner_radius);\
             setClickable(true);\
             setFocusable(true);\
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);\
@@ -743,11 +753,42 @@ sed -i '/^}$/i\
             }\
         }\
 \
+        private boolean clipToAddressBarBackground(Canvas canvas) {\
+            if (!(getParent() instanceof View parent)) {\
+                canvas.clipRect(0f, 0f, getWidth(), getHeight());\
+                return getWidth() > 0 && getHeight() > 0;\
+            }\
+            float left = -getLeft();\
+            float top = mBackgroundVerticalInsetPx - getTop();\
+            float right = parent.getWidth() - getLeft();\
+            float bottom =\
+                    parent.getHeight() - mBackgroundVerticalInsetPx - getTop();\
+            if (right <= left || bottom <= top) return false;\
+            float radius =\
+                    Math.min(\
+                            mBackgroundCornerRadiusPx,\
+                            Math.min(right - left, bottom - top) * 0.5f);\
+            mClipPath.reset();\
+            mClipPath.addRoundRect(\
+                    left,\
+                    top,\
+                    right,\
+                    bottom,\
+                    radius,\
+                    radius,\
+                    Path.Direction.CW);\
+            canvas.clipPath(mClipPath);\
+            return true;\
+        }\
+\
         @Override\
         protected void onDraw(Canvas canvas) {\
             super.onDraw(canvas);\
             int saveCount = canvas.save();\
-            canvas.clipRect(0f, 0f, getWidth(), getHeight());\
+            if (!clipToAddressBarBackground(canvas)) {\
+                canvas.restoreToCount(saveCount);\
+                return;\
+            }\
             int direction =\
                     getLayoutDirection() == LAYOUT_DIRECTION_RTL ? -1 : 1;\
             canvas.translate(\
