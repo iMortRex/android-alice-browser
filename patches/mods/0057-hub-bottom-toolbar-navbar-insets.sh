@@ -383,11 +383,12 @@ sed -i '/^            @ColorInt$/,/^            mFakeBottomControlsView\.setBack
             }\
             // Alice patch end 0057' "$path3"
 
-# 动画 Bitmap 复制私有副本，避免源 Bitmap 回收后 Canvas 读取失效。
+# 横向样式直接使用已独立的动画位图，避免主线程整图复制；其他样式保留私有副本。
 sed -i '/^            view.setImageBitmap(bitmap);$/c\
             // Alice patch start 0057\
-            Bitmap aliceAnimationBitmap = null;\
-            if (bitmap != null) {\
+            Bitmap aliceAnimationBitmap = bitmap;\
+            if (bitmap != null\
+                    \&\& !HubAnimationConstants.isAliceHorizontalStyle()) {\
                 try {\
                     Bitmap.Config aliceConfig = bitmap.getConfig();\
                     if (aliceConfig == null || aliceConfig == Bitmap.Config.HARDWARE) {\
