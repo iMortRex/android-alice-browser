@@ -1,6 +1,6 @@
 #!/bin/bash
 # 标签管理页横向牌堆：保留进入页面时的激活卡片配色。
-# 点击其他卡片只切换实际标签，不把激活色移动到点击的卡片上。
+# 点击其他卡片只切换实际标签，不把激活色或缩略图 fetcher 更新到点击的卡片上。
 # 依赖 0036-tab-switcher-horizontal.sh。
 
 set -e
@@ -43,22 +43,10 @@ sed -i 's|^        model.set(TabProperties.IS_SELECTED, isTabSelected(tab, model
         model.set(TabProperties.IS_SELECTED, isSelected);\
         // Alice patch end 0087|' "$path1"
 
-# 横向样式下不取消进入页面时当前卡片的选中视觉。
-sed -i '/^            oldModel.set(TabProperties.IS_SELECTED, false);$/c\
-            // Alice patch start 0087\
-            // 横向牌堆保留进入页面时的激活卡片，点击切换不迁移激活色。\
-            if (!mAliceStackStyle) {\
-                oldModel.set(TabProperties.IS_SELECTED, false);\
-            }\
-            // Alice patch end 0087
-' "$path1"
-
-# 横向样式下不把点击的卡片切换为新的选中视觉。
-sed -i '/^            newModel.set(TabProperties.IS_SELECTED, true);$/c\
-            // Alice patch start 0087\
-            // 横向牌堆保留进入页面时的激活卡片，点击切换不迁移激活色。\
-            if (!mAliceStackStyle) {\
-                newModel.set(TabProperties.IS_SELECTED, true);\
-            }\
-            // Alice patch end 0087
+# 横向牌堆的激活视觉固定且卡片即将退出，点击时无需更新选中态或重建缩略图 fetcher。
+sed -i '/^    void selectTab(int oldIndex, int newIndex) {$/a\
+        // Alice patch start 0087\
+        // 只切换真实 TabModel；避免旧卡/目标卡在退出路径上重新解码和回填缩略图。\
+        if (mAliceStackStyle) return;\
+        // Alice patch end 0087
 ' "$path1"

@@ -1,5 +1,6 @@
 #!/bin/bash
 # Hub 预览动画：逐帧读取网格卡片位置，避免预览图与卡片错位。
+# 动画期间只重算卡片位置；窗口模式、工具栏高度等不变量只在首帧获取一次。
 
 set -e
 
@@ -45,36 +46,42 @@ sed -i '/^                                    bottomMargin));$/a\
         @Nullable ShrinkExpandAnimationData aliceAnimationData =\
                 animationDataSupplier.get();\
         if (aliceAnimationData != null) {\
+            final android.graphics.Matrix aliceLiveHubMatrix =\
+                    new android.graphics.Matrix();\
+            final float[] aliceLiveHubOrigin = {0f, 0f};\
+            final int[] aliceLiveBottomMargin = {0};\
+            final boolean[] aliceLiveGeometryReady = {false};\
             aliceAnimationData.setLiveCardRectSupplier(\
                     () -> {\
                         Rect aliceLiveRect = coordinator.getTabThumbnailRect(tabId);\
                         if (aliceLiveRect.isEmpty()) return null;\
-                        android.graphics.Matrix aliceHubMatrix =\
-                                new android.graphics.Matrix();\
-                        hubContainerView.transformMatrixToGlobal(aliceHubMatrix);\
-                        float[] aliceHubOrigin = {0f, 0f};\
-                        aliceHubMatrix.mapPoints(aliceHubOrigin);\
-                        aliceLiveRect.offset(\
-                                -Math.round(aliceHubOrigin[0]),\
-                                -Math.round(aliceHubOrigin[1]));\
-                        @Nullable View aliceLiveHubToolbar =\
-                                hubContainerView.findViewById(R.id.hub_toolbar);\
-                        int aliceLiveHubToolbarHeight =\
-                                aliceLiveHubToolbar == null\
-                                        ? 0\
-                                        : aliceLiveHubToolbar.getHeight();\
-                        int aliceLiveToolbarOffset =\
-                                Math.max(mBottomBarHeight, aliceLiveHubToolbarHeight);\
-                        int aliceBottomMargin = aliceLiveToolbarOffset;\
-                        android.app.Activity aliceLiveActivity =\
-                                org.chromium.base.ContextUtils.activityFromContext(\
-                                        hubContainerView.getContext());\
-                        boolean aliceLiveMultiWindow =\
-                                org.chromium.ui.UiUtils\
-                                        .isInMultiWindowOrNarrowWindow(\
-                                                aliceLiveActivity);\
-                        if (mIsBottomBarEnabledOnGts) {\
-                            if (!aliceLiveMultiWindow) {\
+                        aliceLiveHubMatrix.reset();\
+                        hubContainerView.transformMatrixToGlobal(\
+                                aliceLiveHubMatrix);\
+                        aliceLiveHubOrigin[0] = 0f;\
+                        aliceLiveHubOrigin[1] = 0f;\
+                        aliceLiveHubMatrix.mapPoints(aliceLiveHubOrigin);\
+                        if (!aliceLiveGeometryReady[0]) {\
+                            @Nullable View aliceLiveHubToolbar =\
+                                    hubContainerView.findViewById(R.id.hub_toolbar);\
+                            int aliceLiveHubToolbarHeight =\
+                                    aliceLiveHubToolbar == null\
+                                            ? 0\
+                                            : aliceLiveHubToolbar.getHeight();\
+                            int aliceLiveToolbarOffset =\
+                                    Math.max(\
+                                            mBottomBarHeight,\
+                                            aliceLiveHubToolbarHeight);\
+                            int aliceBottomMargin = aliceLiveToolbarOffset;\
+                            android.app.Activity aliceLiveActivity =\
+                                    org.chromium.base.ContextUtils.activityFromContext(\
+                                            hubContainerView.getContext());\
+                            boolean aliceLiveMultiWindow =\
+                                    org.chromium.ui.UiUtils\
+                                            .isInMultiWindowOrNarrowWindow(\
+                                                    aliceLiveActivity);\
+                            if (mIsBottomBarEnabledOnGts\
+                                    \&\& !aliceLiveMultiWindow) {\
                                 EdgeToEdgeController aliceEdgeToEdge =\
                                         mEdgeToEdgeSupplier.get();\
                                 if (aliceEdgeToEdge != null) {\
@@ -82,11 +89,17 @@ sed -i '/^                                    bottomMargin));$/a\
                                             aliceEdgeToEdge.getSystemBottomInsetPx();\
                                 }\
                             }\
+                            aliceLiveBottomMargin[0] = aliceBottomMargin;\
+                            aliceLiveGeometryReady[0] = true;\
                         }\
+                        aliceLiveRect.offset(\
+                                -Math.round(aliceLiveHubOrigin[0]),\
+                                -Math.round(aliceLiveHubOrigin[1]));\
                         aliceLiveRect.bottom =\
                                 Math.min(\
                                         aliceLiveRect.bottom,\
-                                        hubContainerView.getHeight() - aliceBottomMargin);\
+                                        hubContainerView.getHeight()\
+                                                - aliceLiveBottomMargin[0]);\
                         return aliceLiveRect;\
                     });\
         }\

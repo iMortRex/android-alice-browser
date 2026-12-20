@@ -2,6 +2,7 @@
 # 横向牌堆点击非当前标签时，让标签切换的布局和绘制先完成，再启动 Hub 收起动画。
 # 收起动画优先复用进入 Hub 时已经捕获的当前页快照。
 # 进入 Hub 时与默认网格共用 cacheTabThumbnailWithCallback 的抓取和失败回退时序。
+# 从横向牌堆返回时跳过已隐藏旧标签的重复截图。
 # 当前标签和默认标签网格样式保持原有时序。
 # 依赖 0036-tab-switcher-horizontal.sh、0040-tab-preview-browser-ui.sh。
 
@@ -44,6 +45,22 @@ sed -i '/^        mContext = context;$/a\
         // Alice patch start 0088\
         mAlicePreviewCaptureHandler = new Handler(mContext.getMainLooper());\
         // Alice patch end 0088
+' "$path4"
+
+# 横向样式从标签管理页切换时，原标签此前已经隐藏并捕获过预览，
+# 不再在返回路径上重复发起整页回读和工具栏合成。
+sed -i '/^                if (!mVisibleTab\.isClosing()$/,/^                }$/c\
+                // Alice patch start 0088\
+                boolean aliceCanCacheVisibleTab =\
+                        !org.chromium.chrome.browser.hub.HubAnimationConstants\
+                                        .isAliceHorizontalStyle()\
+                                || !mVisibleTab.isHidden();\
+                if (!mVisibleTab.isClosing()\
+                        \&\& (!isFromExternalApp || type != TabSelectionType.FROM_NEW)\
+                        \&\& aliceCanCacheVisibleTab) {\
+                    cacheTabBitmap(mVisibleTab);\
+                }\
+                // Alice patch end 0088
 ' "$path4"
 
 # 横向 Hub 与默认网格共用同一次新截图请求；只有系统抓取失败时才使用其既有回退。

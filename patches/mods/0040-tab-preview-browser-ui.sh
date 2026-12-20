@@ -620,7 +620,7 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
 \
             Bitmap result =\
                     Bitmap.createBitmap(\
-                            thumbnail.getWidth(), resultHeight, Bitmap.Config.RGB_565);\
+                            thumbnail.getWidth(), resultHeight, Bitmap.Config.ARGB_8888);\
             result.eraseColor(\
                     toolbarOnBottom \&\& navigationHeight > 0\
                             ? navigationColor\
@@ -731,20 +731,6 @@ sed -i '/^        getTabThumbnailFromDisk(tabId, thumbnailSize, callback);$/c\
                 /* returnSharedBitmap= */ thumbnailSize.getWidth() > 0\
                         \&\& thumbnailSize.getHeight() > 0);\
         // Alice patch end 0040' "$path1"
-
-# 预览 JPEG 没有透明度，使用 RGB_565 将解码 Bitmap 内存减半。
-sed -i '/^            return BitmapFactory.decodeFile(file.getPath());$/c\
-            // Alice patch start 0040\
-            BitmapFactory.Options options = new BitmapFactory.Options();\
-            options.inPreferredConfig = Bitmap.Config.RGB_565;\
-            return BitmapFactory.decodeFile(file.getPath(), options);\
-            // Alice patch end 0040' "$path1"
-
-sed -i '/^        BitmapFactory.Options options = new BitmapFactory.Options();$/a\
-        // Alice patch start 0040\
-        options.inPreferredConfig = Bitmap.Config.RGB_565;\
-        // Alice patch end 0040
-' "$path1"
 
 # 原生初始化前的磁盘回退同样避免以用户可见优先级阻塞首帧。
 sed -i '/^                TaskTraits.USER_VISIBLE_MAY_BLOCK,$/c\
