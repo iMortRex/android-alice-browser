@@ -67,6 +67,7 @@ sed -i '/^                if (!mVisibleTab\.isClosing()$/,/^                }$/c
 sed -i '/^    private final boolean mSnapshotsEnabled;$/i\
     // Alice patch start 0088\
     private final Map<Integer, Long> mAliceFreshThumbnailTimes = new HashMap<>();\
+    private static final long ALICE_HUB_FRESH_THUMBNAIL_MAX_AGE_MS = 3000L;\
     // Alice patch end 0088
 ' "$path3"
 
@@ -84,6 +85,18 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
             callback.onResult(null);\
             return;\
         }\
+        int tabId = tab.getId();\
+        if (!mAliceCaptureWaiters.containsKey(tabId)\
+                \&\& hasFreshAliceThumbnail(tabId, ALICE_HUB_FRESH_THUMBNAIL_MAX_AGE_MS)) {\
+            @Nullable Bitmap cached = mAliceCompositedThumbnails.get(tabId);\
+            if (cached != null\
+                    \&\& !cached.isRecycled()\
+                    \&\& (!shouldCaptureAliceToolbar()\
+                            || isAliceToolbarComposited(cached))) {\
+                callback.onResult(cached);\
+                return;\
+            }\
+        }\
         captureAliceTabThumbnailForHub(tab, callback);\
     }\
 \
@@ -95,7 +108,8 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
                 (capturedBitmap) -> {\
                     if (capturedBitmap == null) {\
                         callback.onResult(null);\
-                    } else if (!isAliceToolbarComposited(capturedBitmap)) {\
+                    } else if (shouldCaptureAliceToolbar()\
+                            \&\& !isAliceToolbarComposited(capturedBitmap)) {\
                         composeAliceToolbarForHub(tab, capturedBitmap, callback);\
                     } else {\
                         callback.onResult(capturedBitmap);\
@@ -124,21 +138,18 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
                             addAliceToolbarToThumbnail(\
                                     bitmap, toolbarComposition, toolbarBitmap);\
                     toolbarBitmap.recycle();\
-                    @Nullable Bitmap cacheCopy =\
-                            composited == null\
-                                    ? null\
-                                    : copyAliceCompositedThumbnail(composited);\
                     PostTask.postTask(\
                             TaskTraits.UI_USER_VISIBLE,\
                             () -> {\
-                                if (cacheCopy != null) {\
-                                    mAliceCompositedThumbnails.put(\
-                                            tab.getId(), cacheCopy);\
-                                    markAliceToolbarComposited(cacheCopy);\
-                                }\
                                 if (composited == null) {\
                                     callback.onResult(bitmap);\
                                 } else {\
+                                    mAliceCompositedThumbnails.put(\
+                                            tab.getId(), composited);\
+                                    markAliceToolbarComposited(composited);\
+                                    mAliceFreshThumbnailTimes.put(\
+                                            tab.getId(),\
+                                            SystemClock.elapsedRealtime());\
                                     bitmap.recycle();\
                                     callback.onResult(composited);\
                                 }\
@@ -150,15 +161,70 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
 ' "$path3"
 
 # 记录刚刚完成的缩略图捕获，入场后刷新卡片时不再重复抓取整页。
-sed -i '/^    private void finishAliceCompositedThumbnail($/,/^        int tabId = tab\.getId();$/ s|^        int tabId = tab\.getId();$|        int tabId = tab.getId();\n        // Alice patch start 0088\n        if (bitmap != null) {\n            mAliceFreshThumbnailTimes.put(\n                    tabId, SystemClock.elapsedRealtime());\n        }\n        // Alice patch end 0088|' "$path3"
+sed -i '/^    private void finishAliceCompositedThumbnail($/,/^        int tabId = tab\.getId();$/ s|^        int tabId = tab\.getId();$|        int tabId = tab.getId();\n        // Alice patch start 0088\n        if (bitmap != null \&\& !(shouldCaptureAliceToolbar() \&\& !toolbarComposed)) {\n            mAliceFreshThumbnailTimes.put(\n                    tabId, SystemClock.elapsedRealtime());\n        }\n        // Alice patch end 0088|' "$path3"
 
-sed -i '/^                    if (aliceWaiters == null) return;$/a\
-                    // Alice patch start 0088\
-                    if (bitmap != null) {\
-                        mAliceFreshThumbnailTimes.put(\
-                                tabId, SystemClock.elapsedRealtime());\
+# NativePage 不走 WebContents 的工具栏合成分支；在统一等待者出口前完成合成并写入缓存，
+# 保证 Hub 动画和卡片刷新拿到同一张完整预览，不再出现先无工具栏、后整卡替换的闪动。
+sed -i '/^    private void captureTabThumbnailForAliceWaiters(Tab tab, boolean returnBitmap) {$/,/^    }$/c\
+    // Alice patch start 0088\
+    private void captureTabThumbnailForAliceWaiters(Tab tab, boolean returnBitmap) {\
+        int tabId = tab.getId();\
+        captureThumbnail(\
+                tab,\
+                /* returnBitmap= */ true,\
+                /* aliceIncludeToolbar= */ true,\
+                (bitmap) -> {\
+                    if (bitmap != null\
+                            \&\& shouldCaptureAliceToolbar()\
+                            \&\& !isAliceToolbarComposited(bitmap)) {\
+                        composeAliceToolbarForHub(\
+                                tab,\
+                                bitmap,\
+                                (composited) ->\
+                                        finishAliceCaptureWaiters(\
+                                                tabId, composited));\
+                        return;\
                     }\
-                    // Alice patch end 0088
+                    finishAliceCaptureWaiters(tabId, bitmap);\
+                });\
+    }\
+\
+    private void finishAliceCaptureWaiters(\
+            int tabId, @Nullable Bitmap bitmap) {\
+        List<AliceCaptureWaiter> aliceWaiters =\
+                mAliceCaptureWaiters.remove(tabId);\
+        if (aliceWaiters == null) return;\
+\
+        boolean aliceNeedsBitmap = false;\
+        for (AliceCaptureWaiter aliceWaiter : aliceWaiters) {\
+            if (aliceWaiter.returnBitmap \&\& aliceWaiter.callback != null) {\
+                aliceNeedsBitmap = true;\
+                break;\
+            }\
+        }\
+        if (bitmap == null \&\& aliceNeedsBitmap) {\
+            List<AliceCaptureWaiter> fallbackWaiters = new ArrayList<>();\
+            for (AliceCaptureWaiter aliceWaiter : aliceWaiters) {\
+                if (aliceWaiter.returnBitmap\
+                        \&\& aliceWaiter.callback != null\
+                        \&\& aliceWaiter.allowCachedFallback) {\
+                    fallbackWaiters.add(aliceWaiter);\
+                } else {\
+                    Callback.runNullSafe(aliceWaiter.callback, null);\
+                }\
+            }\
+            if (!fallbackWaiters.isEmpty()) {\
+                getEtc1TabThumbnailWithCallback(\
+                        tabId,\
+                        (cachedBitmap) ->\
+                                deliverAliceCaptureWaiters(\
+                                        fallbackWaiters, cachedBitmap));\
+            }\
+            return;\
+        }\
+        deliverAliceCaptureWaiters(aliceWaiters, bitmap);\
+    }\
+    // Alice patch end 0088
 ' "$path3"
 
 sed -i '/^        mAlicePrefetchedThumbnails\.evictAll();$/a\
@@ -293,15 +359,8 @@ sed -i '/^    public void selectTabAndHideHubLayout(@TabId int tabId) {$/,/^    
 \
     private void rememberAliceShownTabBitmap(int tabId, @Nullable Bitmap bitmap) {\
         if (bitmap == null || bitmap.isRecycled()) return;\
-        @Nullable Bitmap previous = mAliceLastShownTabBitmap;\
         mAliceLastShownTabBitmap = bitmap;\
         mAliceLastShownTabBitmapId = tabId;\
-        if (!HubAnimationConstants.isAliceHorizontalStyle()\
-                \&\& previous != null\
-                \&\& previous != bitmap\
-                \&\& !previous.isRecycled()) {\
-            previous.recycle();\
-        }\
         resolveAlicePendingHideThumbnail(tabId, bitmap);\
     }\
 \
@@ -356,13 +415,8 @@ sed -i '/^    public void destroy() {$/a\
         // Alice patch start 0088\
         mRootView.removeCallbacks(mAliceDeferredHubHide);\
         clearAliceHideThumbnailState();\
-        final @Nullable Bitmap aliceLastShownBitmap = mAliceLastShownTabBitmap;\
         mAliceLastShownTabBitmap = null;\
         mAliceLastShownTabBitmapId = Tab.INVALID_TAB_ID;\
-        if (aliceLastShownBitmap != null\
-                \&\& !HubAnimationConstants.isAliceHorizontalStyle()) {\
-            aliceLastShownBitmap.recycle();\
-        }\
         if (mAliceHidePlaceholderBitmap != null) {\
             mAliceHidePlaceholderBitmap.recycle();\
             mAliceHidePlaceholderBitmap = null;\

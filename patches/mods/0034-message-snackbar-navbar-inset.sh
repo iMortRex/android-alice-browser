@@ -52,7 +52,7 @@ sed -i '/^    void adjustViewPosition() {$/i\
         }\
         if (mAliceToolbarControlContainer == null) {\
             mAliceToolbarControlContainer =\
-                    findAliceToolbarControlContainer(mRootContentView);\
+                    findCachedAliceToolbarControlContainer(mRootContentView);\
         }\
         if (mAliceToolbarControlContainer != null\
                 \&\& mAliceToolbarControlContainer.getVisibility() == View.VISIBLE\
@@ -100,6 +100,23 @@ sed -i '/^    void adjustViewPosition() {$/i\
             if (result != null) return result;\
         }\
         return null;\
+    }\
+\
+    private static @Nullable View findCachedAliceToolbarControlContainer(View rootContent) {\
+        View root = rootContent.getRootView();\
+        @Nullable View cached =\
+                sAliceToolbarControlContainerRef == null\
+                        ? null\
+                        : sAliceToolbarControlContainerRef.get();\
+        if (cached != null\
+                \&\& cached.isAttachedToWindow()\
+                \&\& cached.getRootView() == root) {\
+            return cached;\
+        }\
+        @Nullable View toolbar = findAliceToolbarControlContainer(rootContent);\
+        sAliceToolbarControlContainerRef =\
+                toolbar == null ? null : new java.lang.ref.WeakReference<>(toolbar);\
+        return toolbar;\
     }\
 \
     private boolean isAliceUndoSnackbar() {\
@@ -153,7 +170,7 @@ sed -i '/^    void adjustViewPosition() {$/i\
                                             .bottom));\
         }\
         int toolbarHeight = 0;\
-        View toolbarControlContainer = findAliceToolbarControlContainer(rootContent);\
+        View toolbarControlContainer = findCachedAliceToolbarControlContainer(rootContent);\
         if (toolbarControlContainer != null\
                 \&\& toolbarControlContainer.getVisibility() == View.VISIBLE\
                 \&\& toolbarControlContainer.getHeight() > 0) {\
@@ -448,6 +465,8 @@ sed -i '/^    private boolean mIsAnimating;$/a\
     private @Nullable View mAliceToolbarControlContainer;\
     private int mAliceBottomToolbarHeight = -1;\
     private static int sAliceNormalScreenBottomOffsetPx = -1;\
+    private static java.lang.ref.@Nullable WeakReference<View>\
+            sAliceToolbarControlContainerRef;\
     private final InsetObserver.WindowInsetsAnimationListener mAliceImeAnimationListener =\
             new InsetObserver.WindowInsetsAnimationListener() {\
                 @Override\

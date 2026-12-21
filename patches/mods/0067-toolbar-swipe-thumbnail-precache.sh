@@ -1,5 +1,6 @@
 #!/bin/bash
-# 工具栏横滑切换前缓存当前网页缩略图，并让横向样式的目标页预览使用全彩未压缩缩略图。
+# 横向样式让工具栏横滑目标页使用全彩缩略图，并在切页空闲时预热左右邻页，
+# 避免起手才读盘、解码或重复抓取整页快照。
 # 依赖 0036-tab-switcher-horizontal.sh。
 
 set -e
@@ -20,16 +21,6 @@ fi
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/../../alice-patch-transaction.sh"
 
-# 横滑前缓存当前网页标签缩略图。页面加载中也要保存当前可见快照，
-# 否则标签随后被隐藏，目标页横滑时没有任何 Native 缩略图可复用。
-sed -i '/^        if (tab != null [&][&] tab\.isNativePage()) {$/,/^        }$/c\
-        // Alice patch start 0067\
-        if (tab != null) {\
-            assumeNonNull(mTabContentManager);\
-            mTabContentManager.cacheTabThumbnail(tab);\
-        }\
-        // Alice patch end 0067' "$path1"
-
 # 仅横向样式横滑时切换为全彩 JPEG 缩略图读取，避免目标页静态层使用 ETC1 造成偏色。
 sed -i '/^        updateCacheVisibleIds(visibleTabs);$/c\
         // Alice patch start 0067\
@@ -41,6 +32,98 @@ sed -i '/^        updateCacheVisibleIds(visibleTabs);$/c\
             updateCacheVisibleIds(visibleTabs);\
         }\
         // Alice patch end 0067' "$path1"
+
+# 切页后延迟预热左右邻页；用户真正开始横滑时先取消待执行预热，避免抢首帧。
+sed -i '/^    private int mNextTabId;$/a\
+    // Alice patch start 0067\
+    private static final long ALICE_TOOLBAR_SWIPE_PREFETCH_DELAY_MS = 32L;\
+    private @Nullable Runnable mAliceToolbarSwipePrefetchRunnable;\
+    // Alice patch end 0067\
+' "$path1"
+
+sed -i '/^    private void prepareLayoutTabForSwipe(LayoutTab layoutTab, boolean anonymizeToolbar) {$/i\
+    // Alice patch start 0067\
+    /** 当前标签稳定后，在后台预热左右邻页，并刷新当前页的完整预览图。 */\
+    public void prefetchAliceToolbarSwipeThumbnails(Tab tab) {\
+        cancelAliceToolbarSwipePrefetch();\
+        if (!org.chromium.chrome.browser.hub.HubAnimationConstants.isAliceHorizontalStyle()) return;\
+        final int tabId = tab.getId();\
+        Runnable prefetch = () -> {\
+            mAliceToolbarSwipePrefetchRunnable = null;\
+            if (mTabModelSelector == null || mTabContentManager == null) return;\
+            assumeNonNull(mTabModelSelector);\
+            @Nullable Tab currentTab = mTabModelSelector.getCurrentTab();\
+            if (currentTab == null || currentTab.getId() != tabId || currentTab.isHidden()) {\
+                return;\
+            }\
+            @Nullable TabModel model = mTabModelSelector.getCurrentModel();\
+            if (model == null) return;\
+            int index = model.index();\
+            if (index == TabModel.INVALID_TAB_INDEX) return;\
+            List<Integer> priority = new ArrayList<>();\
+            if (index + 1 < model.getCount()) {\
+                priority.add(model.getTabAtChecked(index + 1).getId());\
+            }\
+            if (index - 1 >= 0) {\
+                priority.add(model.getTabAtChecked(index - 1).getId());\
+            }\
+            if (!priority.isEmpty()) {\
+                priority.add(tabId);\
+                assumeNonNull(mTabContentManager)\
+                        .updateVisibleIdsForToolbarSwipe(priority, tabId);\
+            }\
+            assumeNonNull(mTabContentManager)\
+                    .captureFreshTabThumbnailWithCallback(currentTab, ignored -> {});\
+        };\
+        mAliceToolbarSwipePrefetchRunnable = prefetch;\
+        mContentContainer.postOnAnimationDelayed(\
+                prefetch, ALICE_TOOLBAR_SWIPE_PREFETCH_DELAY_MS);\
+    }\
+\
+    private void cancelAliceToolbarSwipePrefetch() {\
+        @Nullable Runnable prefetch = mAliceToolbarSwipePrefetchRunnable;\
+        if (prefetch == null) return;\
+        mAliceToolbarSwipePrefetchRunnable = null;\
+        mContentContainer.removeCallbacks(prefetch);\
+    }\
+    // Alice patch end 0067\
+\
+' "$path1"
+
+sed -i '/^        prepareSwipeTabAnimation(direction, fromIndex, toIndex);$/i\
+        // Alice patch start 0067\
+        if (org.chromium.chrome.browser.hub.HubAnimationConstants.isAliceHorizontalStyle()\
+                \&\& mTabContentManager != null\
+                \&\& currentTab != null\
+                \&\& !currentTab.isHidden()) {\
+            assumeNonNull(mTabContentManager)\
+                    .captureFreshTabThumbnailWithCallback(currentTab, ignored -> {});\
+        }\
+        // Alice patch end 0067
+' "$path1"
+
+sed -i '/^        TabModelUtils\.selectTabById(mTabModelSelector, mNextTabId, TabSelectionType\.FROM_USER);$/a\
+        // Alice patch start 0067\
+        if (org.chromium.chrome.browser.hub.HubAnimationConstants.isAliceHorizontalStyle()) {\
+            @Nullable Tab aliceSelectedTab = mTabModelSelector.getCurrentTab();\
+            if (aliceSelectedTab != null) {\
+                prefetchAliceToolbarSwipeThumbnails(aliceSelectedTab);\
+            }\
+        }\
+        // Alice patch end 0067
+' "$path1"
+
+sed -i '/^        boolean dragFromLeftEdge = direction == ScrollDirection.RIGHT;$/a\
+        // Alice patch start 0067\
+        cancelAliceToolbarSwipePrefetch();\
+        // Alice patch end 0067
+' "$path1"
+
+sed -i '/^    public void destroy() {$/a\
+        // Alice patch start 0067\
+        cancelAliceToolbarSwipePrefetch();\
+        // Alice patch end 0067
+' "$path1"
 
 # 把横向样式的右邻标签页优先读取设置为全彩模式。
 sed -i '/^    @NativeMethods$/i\
@@ -181,6 +264,7 @@ sed -i '/^  bool read_in_progress_;$/i\
   // Alice patch start 0067\
   bool prefer_uncompressed_reads_ = false;\
   float toolbar_swipe_read_scale_ = 0.f;\
+  TabId in_flight_toolbar_read_tab_id_ = -1;\
   // Alice patch end 0067
 ' "$path7"
 
@@ -271,6 +355,15 @@ void ThumbnailCache::UpdateVisibleIdsInternal(\
     count++;\
   }\
 \
+  // 目标快速切换时保留仍在解码的标签，完成后直接复用，不重复读盘。\
+  if (prefer_uncompressed_reads_ \&\& read_in_progress_ \&\&\
+      in_flight_toolbar_read_tab_id_ != -1 \&\&\
+      std::ranges::contains(visible_ids_, in_flight_toolbar_read_tab_id_) \&\&\
+      primary_tab_id_ != in_flight_toolbar_read_tab_id_ \&\&\
+      !std::ranges::contains(read_queue_, in_flight_toolbar_read_tab_id_)) {\
+    read_queue_.insert(read_queue_.begin(), in_flight_toolbar_read_tab_id_);\
+  }\
+\
   ReadNextThumbnail();\
 \
   PruneCache();\
@@ -286,6 +379,8 @@ void ThumbnailCache::ReadNextThumbnail() {\
 \
   TabId tab_id = read_queue_.front();\
   read_in_progress_ = true;\
+  in_flight_toolbar_read_tab_id_ =\
+      prefer_uncompressed_reads_ ? tab_id : -1;\
 \
   if (prefer_uncompressed_reads_) {\
     jpeg_helper_.Read(\
@@ -329,6 +424,7 @@ void ThumbnailCache::OnToolbarSwipeJpegData(\
 }\
 \
 void ThumbnailCache::FallbackToEtc1Read(TabId tab_id) {\
+  in_flight_toolbar_read_tab_id_ = -1;\
   base::OnceCallback<void(sk_sp<SkPixelRef>, float, const gfx::Size\&)>\
       post_read_task = base::BindOnce(\&ThumbnailCache::PostEtc1ReadTask,\
                                       weak_factory_.GetWeakPtr(), tab_id);\
@@ -341,9 +437,26 @@ void ThumbnailCache::PostJpegReadTask(\
     float scale,\
     SkBitmap bitmap) {\
   read_in_progress_ = false;\
+  in_flight_toolbar_read_tab_id_ = -1;\
 \
   auto iter = std::ranges::find(read_queue_, tab_id);\
   if (iter == read_queue_.end()) {\
+    // 目标已经切走时，只要原生缓存还有空间就保留这次解码结果。\
+    Thumbnail* existing = cache_.Get(tab_id);\
+    bool tab_known =\
+        thumbnail_meta_data_.find(tab_id) != thumbnail_meta_data_.end();\
+    if ((!existing || existing->is_compressed()) \&\& !bitmap.empty() \&\&\
+        tab_known \&\& (existing || cache_.size() < cache_.MaximumCacheSize())) {\
+      float thumbnail_scale = scale > 0.f ? scale : 1.f;\
+      if (existing \&\& existing->scale() > 0.f) {\
+        thumbnail_scale = existing->scale();\
+      }\
+      std::unique_ptr<Thumbnail> thumbnail = Thumbnail::Create(\
+          tab_id, base::Time::Now(), thumbnail_scale,\
+          ui_resource_provider_, this);\
+      thumbnail->SetBitmap(bitmap);\
+      cache_.Put(tab_id, std::move(thumbnail));\
+    }\
     ReadNextThumbnail();\
     return;\
   }\

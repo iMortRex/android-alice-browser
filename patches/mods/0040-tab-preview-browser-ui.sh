@@ -1,11 +1,13 @@
 #!/bin/bash
-# 标签预览：在网页快照中合成底部工具栏和系统导航栏区域，合成与复制放到后台串行执行。
+# 标签预览：在网页快照中合成底部工具栏和系统导航栏区域，合成和异步任务放到后台串行执行，
+# 缓存按像素内存限额淘汰，并避免横向预览重复复制全尺寸位图。
 
 set -e
 
 path1="chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabContentManager.java"
 path2="chrome/browser/android/compositor/tab_content_manager.cc"
 path3="chrome/browser/android/compositor/tab_content_manager.h"
+path4="chrome/browser/thumbnail/cc/jpeg_thumbnail_helper.cc"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0040' "$path1"; then
@@ -80,6 +82,13 @@ sed -i '/^import android\.util\.Size;$/i\
 import android.util.LruCache;\
 // Alice patch end 0040' "$path1"
 
+# 保持原 JPEG 质量参数不变，只把编码降到后台优先级，避免抢前台动画的 CPU。
+sed -i '/^      {base::TaskPriority::USER_VISIBLE,$/,/^       base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},$/c\
+      // Alice patch start 0040\
+      {base::TaskPriority::BEST_EFFORT,\
+       base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},\
+      // Alice patch end 0040' "$path4"
+
 # 声明工具栏预览的垂直拉伸常量。
 sed -i '/^    private final ArrayList<ThumbnailChangeListener> mListeners = new ArrayList<>();$/i\
     // Alice patch start 0040\
@@ -90,6 +99,17 @@ sed -i '/^    private final ArrayList<ThumbnailChangeListener> mListeners = new 
 # 增加合成中的标签、待处理请求和最近快照缓存字段。
 sed -i '/^    private final ArrayList<ThumbnailChangeListener> mListeners = new ArrayList<>();$/a\
     // Alice patch start 0040\
+    private static class AliceBitmapLruCache extends LruCache<Integer, Bitmap> {\
+        AliceBitmapLruCache(int maxSizeBytes) {\
+            super(maxSizeBytes);\
+        }\
+\
+        @Override\
+        protected int sizeOf(Integer key, Bitmap value) {\
+            return Math.max(1, value.getAllocationByteCount());\
+        }\
+    }\
+\
     private final Set<Integer> mAliceCompositingTabIds = new HashSet<>();\
     private final Map<Integer, List<AlicePendingThumbnailRequest>>\
             mAlicePendingThumbnailRequests = new HashMap<>();\
@@ -98,16 +118,17 @@ sed -i '/^    private final ArrayList<ThumbnailChangeListener> mListeners = new 
     private final SequencedTaskRunner mAliceThumbnailReadTaskRunner =\
             PostTask.createSequencedTaskRunner(TaskTraits.BEST_EFFORT_MAY_BLOCK);\
     private final SequencedTaskRunner mAliceThumbnailCopyTaskRunner =\
-            PostTask.createSequencedTaskRunner(TaskTraits.BEST_EFFORT_MAY_BLOCK);\
-    private static final int ALICE_COMPOSITED_THUMBNAIL_CACHE_SIZE = 16;\
-    private static final int ALICE_PREFETCHED_THUMBNAIL_CACHE_SIZE = 16;\
+            PostTask.createSequencedTaskRunner(TaskTraits.USER_VISIBLE_MAY_BLOCK);\
+    private static final int ALICE_COMPOSITED_THUMBNAIL_CACHE_MAX_BYTES = 48 * 1024 * 1024;\
+    private static final int ALICE_PREFETCHED_THUMBNAIL_CACHE_MAX_BYTES = 64 * 1024 * 1024;\
     private final LruCache<Integer, Bitmap> mAliceCompositedThumbnails =\
-            new LruCache<>(ALICE_COMPOSITED_THUMBNAIL_CACHE_SIZE);\
+            new AliceBitmapLruCache(ALICE_COMPOSITED_THUMBNAIL_CACHE_MAX_BYTES);\
     private final LruCache<Integer, Bitmap> mAlicePrefetchedThumbnails =\
-            new LruCache<>(ALICE_PREFETCHED_THUMBNAIL_CACHE_SIZE);\
+            new AliceBitmapLruCache(ALICE_PREFETCHED_THUMBNAIL_CACHE_MAX_BYTES);\
     // 只有这些 Bitmap 已完成工具栏离屏合成；弱键随缓存替换自然失效。\
     private final Map<Bitmap, Boolean> mAliceToolbarCompositedBitmaps =\
             new WeakHashMap<>();\
+    private java.lang.ref.@Nullable WeakReference<View> mAliceToolbarViewRef;\
     // Alice patch end 0040' "$path1"
 
 # 注入工具栏查找、捕获、合成和异步回读辅助方法。
@@ -126,6 +147,12 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
             mToolbarBackgroundColor = toolbarBackgroundColor;\
             mToolbarOnBottom = toolbarOnBottom;\
         }\
+    }\
+\
+    private static class AliceToolbarCaptureState {\
+        @Nullable Bitmap mBitmap;\
+        @Nullable AliceToolbarComposition mComposition;\
+        boolean mPrepared;\
     }\
 \
     private static class AlicePendingThumbnailRequest {\
@@ -226,28 +253,16 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
             finishAliceThumbnailRead(key, callback, null);\
             return;\
         }\
-        if (returnSharedBitmap) {\
-            PostTask.postTask(\
-                    TaskTraits.UI_USER_VISIBLE,\
-                    () -> {\
-                        mAlicePrefetchedThumbnails.put(tabId, bitmap);\
-                        finishAliceThumbnailRead(key, callback, bitmap);\
-                    });\
-            return;\
-        }\
-        mAliceThumbnailCopyTaskRunner.execute(\
+        // 预览位图生成后只读使用，缓存和调用方可以共享同一份像素内存。\
+        PostTask.postTask(\
+                TaskTraits.UI_USER_VISIBLE,\
                 () -> {\
-                    @Nullable Bitmap cachedBitmap =\
-                            copyAliceCompositedThumbnail(bitmap);\
-                    PostTask.postTask(\
-                            TaskTraits.UI_USER_VISIBLE,\
-                            () -> {\
-                                if (cachedBitmap != null) {\
-                                    mAliceCompositedThumbnails.put(\
-                                            tabId, cachedBitmap);\
-                                }\
-                                finishAliceThumbnailRead(key, callback, bitmap);\
-                            });\
+                    if (returnSharedBitmap) {\
+                        mAlicePrefetchedThumbnails.put(tabId, bitmap);\
+                    } else {\
+                        mAliceCompositedThumbnails.put(tabId, bitmap);\
+                    }\
+                    finishAliceThumbnailRead(key, callback, bitmap);\
                 });\
     }\
 \
@@ -266,21 +281,15 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
         }\
     }\
 \
-    private void copyAliceCompositedThumbnailAsync(\
+    /** 预览位图只读使用，直接共享缓存并交付，避免额外复制整图或延迟一帧。 */\
+    private void deliverAliceCompositedThumbnail(\
             Bitmap bitmap, Callback<@Nullable Bitmap> callback) {\
-        final boolean toolbarComposited = isAliceToolbarComposited(bitmap);\
-        mAliceThumbnailCopyTaskRunner.execute(\
-                () -> {\
-                    @Nullable Bitmap copy = copyAliceCompositedThumbnail(bitmap);\
-                    PostTask.postTask(\
-                            TaskTraits.UI_USER_VISIBLE,\
-                            () -> {\
-                                if (copy != null \&\& toolbarComposited) {\
-                                    markAliceToolbarComposited(copy);\
-                                }\
-                                callback.onResult(copy);\
-                            });\
-                });\
+        if (bitmap.isRecycled()) {\
+            Callback.runNullSafe(callback, null);\
+            return;\
+        }\
+        if (isAliceToolbarComposited(bitmap)) markAliceToolbarComposited(bitmap);\
+        callback.onResult(bitmap);\
     }\
 \
     private @Nullable Bitmap copyAliceCompositedThumbnail(Bitmap bitmap) {\
@@ -398,10 +407,13 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
             return;\
         }\
         boolean cacheOwnsBitmap = false;\
+        boolean cachedSharedBitmap = false;\
+        boolean deliveredSharedBitmap = false;\
         boolean requiresToolbar = shouldCaptureAliceToolbar();\
         if (bitmap != null \&\& deferCache) {\
             if (!requiresToolbar || toolbarComposed) {\
                 mAliceCompositedThumbnails.put(tabId, bitmap);\
+                cachedSharedBitmap = true;\
                 if (toolbarComposed) markAliceToolbarComposited(bitmap);\
             }\
             JniUniquePtr<NativeTabContentManager> nativePtr = mNativeTabContentManager;\
@@ -423,7 +435,8 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
                     getTabThumbnailFromDisk(\
                             tabId, request.mThumbnailSize, request.mCallback);\
                 } else {\
-                    copyAliceCompositedThumbnailAsync(bitmap, request.mCallback);\
+                    deliverAliceCompositedThumbnail(bitmap, request.mCallback);\
+                    deliveredSharedBitmap = true;\
                 }\
             }\
         }\
@@ -433,12 +446,21 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
                     String.format(UMA_THUMBNAIL_CAPTURE_DURATION_FORMAT, "WebContent"),\
                     durationMs);\
         }\
-        if (returnBitmap \&\& bitmap != null \&\& callback != null) {\
-            copyAliceCompositedThumbnailAsync(bitmap, callback);\
+        if (returnBitmap \&\& bitmap != null) {\
+            if (!cachedSharedBitmap \&\& (!requiresToolbar || toolbarComposed)) {\
+                mAliceCompositedThumbnails.put(tabId, bitmap);\
+                cacheOwnsBitmap = true;\
+            }\
+            if (callback != null) {\
+                deliverAliceCompositedThumbnail(bitmap, callback);\
+                deliveredSharedBitmap = true;\
+            } else {\
+                Callback.runNullSafe(callback, null);\
+            }\
         } else {\
             Callback.runNullSafe(callback, null);\
         }\
-        if (bitmap != null \&\& !cacheOwnsBitmap) {\
+        if (bitmap != null \&\& !cacheOwnsBitmap \&\& !deliveredSharedBitmap) {\
             mAliceThumbnailCopyTaskRunner.execute(bitmap::recycle);\
         }\
     }\
@@ -556,7 +578,18 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
         if (!shouldCaptureAliceToolbar()) return null;\
         Activity activity = ContextUtils.activityFromContext(mContext);\
         if (activity == null) return null;\
-        return findAliceToolbarView(activity.getWindow().getDecorView());\
+        View decorView = activity.getWindow().getDecorView();\
+        @Nullable View cached =\
+                mAliceToolbarViewRef == null ? null : mAliceToolbarViewRef.get();\
+        if (cached != null\
+                \&\& cached.isAttachedToWindow()\
+                \&\& cached.getRootView() == decorView) {\
+            return cached;\
+        }\
+        @Nullable View toolbar = findAliceToolbarView(decorView);\
+        mAliceToolbarViewRef =\
+                toolbar == null ? null : new java.lang.ref.WeakReference<>(toolbar);\
+        return toolbar;\
     }\
 \
     private @Nullable Bitmap captureAliceToolbarBitmap(@Nullable View toolbar) {\
@@ -628,7 +661,8 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
                                     0, Math.max(0, toolbarBitmap.getHeight() - 1)));\
             Canvas canvas = new Canvas(result);\
             Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);\
-            canvas.drawBitmap(thumbnail, 0, contentTop, paint);\
+            // 页面内容按 1:1 拷贝，避免不必要的双线性采样；只有缩放工具栏时使用过滤。\
+            canvas.drawBitmap(thumbnail, 0, contentTop, null);\
             Rect destination = new Rect();\
             destination.set(0, toolbarTop, thumbnail.getWidth(), toolbarTop + toolbarHeight);\
             canvas.drawBitmap(toolbarBitmap, null, destination, paint);\
@@ -663,12 +697,12 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
         // Alice patch start 0040\
         @Nullable Bitmap compositedThumbnail = mAliceCompositedThumbnails.get(tabId);\
         if (compositedThumbnail != null \&\& !compositedThumbnail.isRecycled()) {\
-            copyAliceCompositedThumbnailAsync(compositedThumbnail, callback);\
+            deliverAliceCompositedThumbnail(compositedThumbnail, callback);\
             return;\
         }\
         @Nullable Bitmap prefetchedThumbnail = mAlicePrefetchedThumbnails.get(tabId);\
         if (prefetchedThumbnail != null \&\& !prefetchedThumbnail.isRecycled()) {\
-            copyAliceCompositedThumbnailAsync(prefetchedThumbnail, callback);\
+            deliverAliceCompositedThumbnail(prefetchedThumbnail, callback);\
             return;\
         }\
         if (shouldCaptureAliceToolbar()) {\
@@ -711,7 +745,7 @@ sed -i '/^        getTabThumbnailFromDisk(tabId, thumbnailSize, callback);$/c\
             if (thumbnailSize.getWidth() > 0 \&\& thumbnailSize.getHeight() > 0) {\
                 callback.onResult(compositedThumbnail);\
             } else {\
-                copyAliceCompositedThumbnailAsync(compositedThumbnail, callback);\
+                deliverAliceCompositedThumbnail(compositedThumbnail, callback);\
             }\
             return;\
         }\
@@ -720,7 +754,7 @@ sed -i '/^        getTabThumbnailFromDisk(tabId, thumbnailSize, callback);$/c\
             if (thumbnailSize.getWidth() > 0 \&\& thumbnailSize.getHeight() > 0) {\
                 callback.onResult(prefetchedThumbnail);\
             } else {\
-                copyAliceCompositedThumbnailAsync(prefetchedThumbnail, callback);\
+                deliverAliceCompositedThumbnail(prefetchedThumbnail, callback);\
             }\
             return;\
         }\
@@ -773,6 +807,7 @@ sed -i '/^    public void destroy() {$/,/^    }$/c\
         mAliceCompositedThumbnails.evictAll();\
         mAlicePrefetchedThumbnails.evictAll();\
         mAliceToolbarCompositedBitmaps.clear();\
+        mAliceToolbarViewRef = null;\
 \
         JniUniquePtr<NativeTabContentManager> nativePtr = mNativeTabContentManager;\
         if (nativePtr != null) {\
@@ -787,19 +822,15 @@ sed -i '/^            Callback<@Nullable Bitmap> wrappedCallback =$/,/^         
             // Alice patch start 0040\
             final boolean aliceRequiresToolbar = shouldCaptureAliceToolbar();\
             final boolean aliceCaptureToolbarForTab =\
-                    aliceRequiresToolbar \&\& !tab.isHidden();\
-            if (aliceRequiresToolbar \&\& !aliceCaptureToolbarForTab) {\
+                    aliceIncludeToolbar \&\& aliceRequiresToolbar \&\& !tab.isHidden();\
+            if (aliceIncludeToolbar \&\& aliceRequiresToolbar \&\& !aliceCaptureToolbarForTab) {\
                 Callback.runNullSafe(callback, null);\
                 return;\
             }\
             @Nullable View toolbarView =\
                     aliceCaptureToolbarForTab ? getAliceToolbarView(tab) : null;\
-            @Nullable Bitmap toolbarBitmap =\
-                    aliceCaptureToolbarForTab ? captureAliceToolbarBitmap(toolbarView) : null;\
-            @Nullable AliceToolbarComposition toolbarComposition =\
-                    aliceCaptureToolbarForTab\
-                            ? createAliceToolbarComposition(toolbarView)\
-                            : null;\
+            final AliceToolbarCaptureState aliceToolbarCapture =\
+                    new AliceToolbarCaptureState();\
             final boolean deferCache = toolbarView != null;\
             if (deferCache) {\
                 mAliceCompositingTabIds.add(tab.getId());\
@@ -808,22 +839,32 @@ sed -i '/^            Callback<@Nullable Bitmap> wrappedCallback =$/,/^         
             Callback<@Nullable Bitmap> wrappedCallback =\
                     (@Nullable Bitmap bitmap) -> {\
                         // Alice patch start 0040\
+                        if (!aliceIncludeToolbar) {\
+                            Callback.runNullSafe(callback, bitmap);\
+                            return;\
+                        }\
                         boolean aliceCaptureToolbar =\
                                 aliceCaptureToolbarForTab \&\& shouldCaptureAliceToolbar();\
-                        @Nullable Bitmap aliceToolbarForComposition =\
-                                aliceCaptureToolbar ? toolbarBitmap : null;\
-                        if (!aliceCaptureToolbar \&\& toolbarBitmap != null) {\
-                            toolbarBitmap.recycle();\
-                        }\
-                        if (aliceToolbarForComposition == null\
-                                \&\& aliceCaptureToolbar\
-                                \&\& toolbarView != null) {\
-                            aliceToolbarForComposition = captureAliceToolbarBitmap(toolbarView);\
+                        @Nullable Bitmap aliceToolbarForComposition = null;\
+                        @Nullable AliceToolbarComposition aliceToolbarComposition = null;\
+                        if (aliceCaptureToolbar) {\
+                            if (!aliceToolbarCapture.mPrepared \&\& toolbarView != null) {\
+                                aliceToolbarCapture.mBitmap =\
+                                        captureAliceToolbarBitmap(toolbarView);\
+                                aliceToolbarCapture.mComposition =\
+                                        createAliceToolbarComposition(toolbarView);\
+                                aliceToolbarCapture.mPrepared = true;\
+                            }\
+                            aliceToolbarForComposition = aliceToolbarCapture.mBitmap;\
+                            aliceToolbarComposition = aliceToolbarCapture.mComposition;\
+                        } else if (aliceToolbarCapture.mBitmap != null) {\
+                            aliceToolbarCapture.mBitmap.recycle();\
+                            aliceToolbarCapture.mBitmap = null;\
                         }\
                         completeAliceThumbnailAsync(\
                                 tab,\
                                 bitmap,\
-                                aliceCaptureToolbar ? toolbarComposition : null,\
+                                aliceToolbarComposition,\
                                 aliceToolbarForComposition,\
                                 deferCache,\
                                 thumbnailScale,\
@@ -839,7 +880,17 @@ sed -i '/^            Callback<@Nullable Bitmap> wrappedCallback =$/,/^         
                             thumbnailScale,\
                             /* returnBitmap= */ deferCache || returnBitmap,\
                             /* deferCache= */ deferCache,\
-                            wrappedCallback);' "$path1"
+                            wrappedCallback);\
+            if (aliceCaptureToolbarForTab\
+                    \&\& shouldCaptureAliceToolbar()\
+                    \&\& toolbarView != null\
+                    \&\& !aliceToolbarCapture.mPrepared) {\
+                aliceToolbarCapture.mBitmap =\
+                        captureAliceToolbarBitmap(toolbarView);\
+                aliceToolbarCapture.mComposition =\
+                        createAliceToolbarComposition(toolbarView);\
+                aliceToolbarCapture.mPrepared = true;\
+            }' "$path1"
 
 # 删除缩略图时同步移除该标签的合成状态和等待请求。
 sed -i '/^        if (!forceRemoval \&\& !mTabWindowManager\.canTabThumbnailBeDeleted(tabId)) {$/,/^        }$/c\

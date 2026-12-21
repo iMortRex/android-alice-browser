@@ -32,9 +32,9 @@ sed -i '/^        NativePage nativePage = (currentTab != null) ? currentTab.getN
                 aliceSwipeSourceTab != null\
                         \&\& !aliceSwipeSourceTab.isIncognito()\
                         \&\& UrlUtilities.isNtpUrl(aliceSwipeSourceTab.getUrl());\
+        if (mLeftToolbarOverlay != null) mLeftToolbarOverlay.setManualVisibility(false);\
+        if (mRightToolbarOverlay != null) mRightToolbarOverlay.setManualVisibility(false);\
         if (mAliceDisableCompositorToolbar) {\
-            if (mLeftToolbarOverlay != null) mLeftToolbarOverlay.setManualVisibility(false);\
-            if (mRightToolbarOverlay != null) mRightToolbarOverlay.setManualVisibility(false);\
             if (mControlView != null \&\& mControlView.getVisibility() == View.VISIBLE) {\
                 mAliceHideControlView = true;\
                 mControlView.setVisibility(View.INVISIBLE);\
@@ -52,33 +52,19 @@ sed -i '/^        if (nativePage != null [&][&] nativePage\.supportsEdgeToEdgeOn
         }\
         // Alice patch end 0022' "$path1"
 
-sed -i 's|^        layoutTab\.setShowToolbar(mMoveToolbar);$|        // Alice patch start 0022\n        layoutTab.setShowToolbar(mMoveToolbar \&\& !mAliceDisableCompositorToolbar);\n        // Alice patch end 0022|' "$path1"
+sed -i 's|^        layoutTab\.setShowToolbar(mMoveToolbar);$|        // Alice patch start 0022\n        // Android 工具栏始终保留在前台，内容层不再额外绘制合成器工具栏。\n        layoutTab.setShowToolbar(false);\n        // Alice patch end 0022|' "$path1"
 
 sed -i '/^            if (mLeftToolbarOverlay != null) {$/,/^            }$/c\
             // Alice patch start 0022\
-            if (mLeftToolbarOverlay != null) {\
-                if (mAliceDisableCompositorToolbar) {\
-                    mLeftToolbarOverlay.setManualVisibility(false);\
-                } else {\
-                    mLeftToolbarOverlay.setManualVisibility(true);\
-                    mLeftToolbarOverlay.setAnonymize(mLeftTab != mFromTab);\
-                    mLeftToolbarOverlay.setXOffset(leftX * dpToPx);\
-                }\
-            }\
+            // 合成器工具栏由固定可见的 Android 工具栏替代，不再逐帧更新。\
             // Alice patch end 0022' "$path1"
 
 sed -i '/^            if (mRightToolbarOverlay != null) {$/,/^            }$/c\
             // Alice patch start 0022\
-            if (mRightToolbarOverlay != null) {\
-                if (mAliceDisableCompositorToolbar) {\
-                    mRightToolbarOverlay.setManualVisibility(false);\
-                } else {\
-                    mRightToolbarOverlay.setManualVisibility(true);\
-                    mRightToolbarOverlay.setAnonymize(mRightTab != mFromTab);\
-                    mRightToolbarOverlay.setXOffset(rightX * dpToPx);\
-                }\
-            }\
+            // 合成器工具栏由固定可见的 Android 工具栏替代，不再逐帧更新。\
             // Alice patch end 0022' "$path1"
+
+sed -i 's|^            mLeftToolbarOverlay\.setManualVisibility(true);$|            // Alice patch start 0022\n            mLeftToolbarOverlay.setManualVisibility(false);\n            // Alice patch end 0022|; s|^            mRightToolbarOverlay\.setManualVisibility(true);$|            // Alice patch start 0022\n            mRightToolbarOverlay.setManualVisibility(false);\n            // Alice patch end 0022|' "$path1"
 
 # A) 滑动期间不再申请 hiding token（也不动工具栏位置）
 sed -i '/^    public boolean forceHideBrowserControlsAndroidView() {$/,/^    }$/c\

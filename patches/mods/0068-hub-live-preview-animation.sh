@@ -111,52 +111,49 @@ sed -i '/^import java\.util\.function\.DoubleConsumer;$/a\
 // Alice patch start 0068\
 import java.util.function.Supplier;\
 // Alice patch end 0068' "$path3"
-sed -i '/^        Interpolator interpolator = getInterpolator(mAnimationType);$/a\
-        // Alice patch start 0068\
-        shrinkExpandAnimator.addUpdateListener(\
-                animation -> mAliceLiveFraction = animation.getAnimatedFraction());\
-        mAlicePreDrawListener =\
-                () -> {\
-                    Supplier<@Nullable Rect> aliceLiveCardSupplier =\
-                            animationData.getLiveCardRectSupplier();\
-                    @Nullable ShrinkExpandAnimator aliceLiveAnimator = mShrinkExpandAnimator;\
-                    if (aliceLiveCardSupplier == null || aliceLiveAnimator == null) return true;\
-                    Rect aliceLiveCard = aliceLiveCardSupplier.get();\
-                    if (aliceLiveCard == null || aliceLiveCard.isEmpty()) return true;\
-                    float aliceFraction = mAliceLiveFraction;\
-                    Rect aliceFrom = isShrink ? initialRect : aliceLiveCard;\
-                    Rect aliceTo = isShrink ? aliceLiveCard : finalRect;\
-                    aliceLiveAnimator.setRect(\
-                            new Rect(\
-                                    Math.round(aliceFrom.left + (aliceTo.left - aliceFrom.left) * aliceFraction),\
-                                    Math.round(aliceFrom.top + (aliceTo.top - aliceFrom.top) * aliceFraction),\
-                                    Math.round(aliceFrom.right + (aliceTo.right - aliceFrom.right) * aliceFraction),\
-                                    Math.round(\
-                                            aliceFrom.bottom\
-                                                    + (aliceTo.bottom - aliceFrom.bottom)\
-                                                            * aliceFraction)));\
-                    return true;\
-                };\
-        mHubContainerView.getViewTreeObserver().addOnPreDrawListener(mAlicePreDrawListener);\
-        // Alice patch end 0068
-' "$path3"
-sed -i '/^import android\.view\.View;$/a\
-// Alice patch start 0068\
-import android.view.ViewTreeObserver;\
-// Alice patch end 0068' "$path3"
-sed -i '/^    private boolean mLayoutSatisfied;$/a\
-    // Alice patch start 0068\
-    private float mAliceLiveFraction;\
-    private ViewTreeObserver.@Nullable OnPreDrawListener mAlicePreDrawListener;\
-    // Alice patch end 0068' "$path3"
-sed -i '/^    private void resetState() {$/a\
-        // Alice patch start 0068\
-        if (mAlicePreDrawListener != null) {\
-            mHubContainerView.getViewTreeObserver()\
-                    .removeOnPreDrawListener(mAlicePreDrawListener);\
-            mAlicePreDrawListener = null;\
-        }\
-        // Alice patch end 0068' "$path3"
+sed -i '/^                        new RectEvaluator(),$/c\
+                        // Alice patch start 0068\
+                        new android.animation.TypeEvaluator<Rect>() {\
+                            @Override\
+                            public Rect evaluate(\
+                                    float aliceFraction,\
+                                    Rect aliceStart,\
+                                    Rect aliceEnd) {\
+                                @Nullable Rect aliceLiveCard = null;\
+                                Supplier<@Nullable Rect> aliceLiveSupplier =\
+                                        animationData.getLiveCardRectSupplier();\
+                                if (aliceLiveSupplier != null) {\
+                                    aliceLiveCard = aliceLiveSupplier.get();\
+                                }\
+                                Rect aliceFrom;\
+                                Rect aliceTo;\
+                                if (aliceLiveCard == null || aliceLiveCard.isEmpty()) {\
+                                    aliceFrom = aliceStart;\
+                                    aliceTo = aliceEnd;\
+                                } else {\
+                                    aliceFrom = isShrink ? aliceStart : aliceLiveCard;\
+                                    aliceTo = isShrink ? aliceLiveCard : aliceEnd;\
+                                }\
+                                return new Rect(\
+                                        Math.round(\
+                                                aliceFrom.left\
+                                                        + (aliceTo.left - aliceFrom.left)\
+                                                                * aliceFraction),\
+                                        Math.round(\
+                                                aliceFrom.top\
+                                                        + (aliceTo.top - aliceFrom.top)\
+                                                                * aliceFraction),\
+                                        Math.round(\
+                                                aliceFrom.right\
+                                                        + (aliceTo.right - aliceFrom.right)\
+                                                                * aliceFraction),\
+                                        Math.round(\
+                                                aliceFrom.bottom\
+                                                        + (aliceTo.bottom - aliceFrom.bottom)\
+                                                                * aliceFraction));\
+                            }\
+                        },\
+                        // Alice patch end 0068' "$path3"
 
 # 首次显示和收缩结束时使用实时卡片位置。
 sed -i '/^                        mShrinkExpandImageView\.setVisibility(View\.VISIBLE);$/a\
@@ -243,6 +240,12 @@ sed -i '/^        mView\.setScaleY(scaleY);$/c\
         // Alice patch start 0068\
         mView.setScaleY(alicePreviewScaleY);\
         // Alice patch end 0068' "$path4"
+
+sed -i 's|^        mView\.setScaleType(ImageView\.ScaleType\.MATRIX);$|        // Alice patch start 0068\
+        if (mView.getScaleType() != ImageView.ScaleType.MATRIX) {\
+            mView.setScaleType(ImageView.ScaleType.MATRIX);\
+        }\
+        // Alice patch end 0068|' "$path4"
 
 sed -i '/^        mView\.setTranslationY($/,/^                        - Math\.round(mInitialRect\.top + (1\.0 - scaleY) \* initialRectHeight \/ 2\.0));$/c\
         // Alice patch start 0068\

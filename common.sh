@@ -1,5 +1,5 @@
 export SCRIPT_DIR=$(realpath $(dirname "${BASH_SOURCE[0]}"))
-export VERSION=$(git -C vanadium describe --tags | grep -m1 -o '^[0-9]\+\(\.[0-9]\+\)\{3\}')
+export VERSION=$(git -C "$SCRIPT_DIR/vanadium" describe --tags | grep -m1 -o '^[0-9]\+\(\.[0-9]\+\)\{3\}')
 export CHROMIUM_SOURCE=https://chromium.googlesource.com/chromium/src.git # https://github.com/chromium/chromium.git
 export DEBIAN_FRONTEND=noninteractive
 # 本地：如果 keys/ 文件存在，从文件读

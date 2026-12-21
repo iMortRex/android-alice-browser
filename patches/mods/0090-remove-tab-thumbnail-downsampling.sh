@@ -20,5 +20,8 @@ sed -i 's|^  SendThumbnailToJava(std::move(callback), /\*need_downsampling=\*/tr
 # 写入磁盘 JPEG 前不再把宽高各缩小一半。
 sed -i 's|^  constexpr int kScale = 2;$|  // Alice patch start 0090\n  constexpr int kScale = 1;\n  // Alice patch end 0090|' "$path2"
 
-# Chrome 原生页面缩略图不再在 Java 层缩小一半。
-sed -i 's|^            final float downsamplingScale = 0.5f;$|            // Alice patch start 0090\n            final float downsamplingScale = 1.0f;\n            // Alice patch end 0090|' "$path3"
+# Chrome 原生页面缩略图直接复用回读位图，不再做一次无缩放整图拷贝。
+sed -i '/^            final float downsamplingScale = 0\.5f;$/,/^                            bitmap, 0, 0, bitmap\.getWidth(), bitmap\.getHeight(), matrix, true);$/c\
+            // Alice patch start 0090\
+            Bitmap resized = bitmap;\
+            // Alice patch end 0090' "$path3"

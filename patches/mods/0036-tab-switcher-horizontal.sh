@@ -5,7 +5,10 @@
 #     （TabComponentId.GRID_TAB_SWITCHER）；标签组对话框 / 标签编辑器 / 底部标签条不受影响。
 #   - 未保存设置时默认使用「横向（不重排标签）」。
 #   - 卡片高度 =（标签列表可视区高度 - 顶部工具栏 - 底部控制栏）×
-#     AliceTabStackHelper.CARD_HEIGHT_FRACTION；宽度按网页内容区宽高比计算。
+#     AliceTabStackHelper.CARD_HEIGHT_FRACTION；宽度按当前窗口的网页内容区宽高比计算，
+#     并同时受当前窗口宽度约束，小窗或横屏小窗中宽高会一起等比缩小。
+#   - 普通标签卡片优先使用网页主题色作为背景；主题色是否可用沿用状态栏/工具栏的深浅色
+#     判断（浅色模式排除过亮色，深色模式只接受足够深的颜色），否则使用默认卡片配色。
 #   - 「横向」会把当前标签固定排在最后一张；「横向（不重排标签）」保持标签模型顺序。
 #     中心卡前的卡片按紧凑间距向左堆叠，中心卡后的卡片按大跨度向右展开；
 #     所有卡片左边不会越过屏幕左侧。
@@ -62,6 +65,10 @@ path23="chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser
 path24="chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/MultiThumbnailCardProvider.java"
 path25="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabListObserverManager.java"
 path26="chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java"
+path27="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabProperties.java"
+path28="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabListLayoutDelegate.java"
+path29="chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabThumbnailView.java"
+path30="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabListItemAnimator.java"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0036' "$path1"; then
@@ -81,6 +88,7 @@ package org.chromium.chrome.browser.tasks.tab_management;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.res.ColorStateList;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
@@ -90,6 +98,7 @@ import android.view.View;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.VelocityTracker;
+import androidx.annotation.ColorInt;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.recyclerview.widget.ItemTouchHelper;
@@ -100,7 +109,10 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabState;
 import org.chromium.chrome.tab_ui.R;
+import org.chromium.content_public.browser.WebContents;
 import java.util.ArrayList;
 import java.util.WeakHashMap;
 
@@ -108,8 +120,8 @@ import java.util.WeakHashMap;
  * Alice: 标签切换器的「横向」样式（iOS 后台 / App Switcher 那样）。
  *
  * <p>卡片高度 = 去掉顶部工具栏和底部控制栏后的可视区高度 × {@link #CARD_HEIGHT_FRACTION}，
- * 宽度按网页内容区宽高比计算。中心卡由滚动进度决定，左侧卡片紧凑堆叠，右侧卡片大跨度展开；
- * 缩放随卡片相对中心卡的距离逐帧更新。
+ * 宽度按当前窗口的网页内容区宽高比计算，并受当前窗口宽度上限等比约束。中心卡由滚动进度决定，
+ * 左侧卡片紧凑堆叠，右侧卡片大跨度展开；缩放随卡片相对中心卡的距离逐帧更新。
  *
  * <p>滚动时由 {@link #applyStackScales} 逐帧重算所有可见卡片的缩放，
  * 因此滑动过程中整组卡片都会连续变化。
@@ -167,6 +179,12 @@ public final class AliceTabStackHelper {
 
     /** 卡片高度 = 去掉浏览器顶部/底部控制栏后的可用高度 × 这个比例。 */
     public static final float CARD_HEIGHT_FRACTION = 0.85f;
+
+    /** 小窗中再缩小一档，避免卡片贴近可用区域边缘。 */
+    private static final float COMPACT_CARD_HEIGHT_FRACTION = 0.80f;
+
+    /** 与 0092 的深色模式网页主题色亮度上限保持一致。 */
+    private static final float MAX_NIGHT_WEB_THEME_LIGHTNESS = 0.30f;
 
     /** 拖动一张卡片所需的位移。 */
     private static final float SCROLL_STEP_FRACTION = 0.5f;
@@ -272,14 +290,32 @@ public final class AliceTabStackHelper {
     private static final android.view.animation.Interpolator EDGE_MOTION_INTERPOLATOR =
             input -> input * input * input * (input * (input * 6f - 15f) + 10f);
 
-    /** 点击卡片时左右邻卡的放大增量。 */
-    private static final float TAP_NEIGHBOR_SCALE_GAIN = 0.2f;
+    /** 点击卡片时，焦点左右两侧所有邻卡统一放大的增量。 */
+    private static final float TAP_NEIGHBOR_SCALE_GAIN = 0.10f;
 
-    /** 左侧卡片向外避让时不再额外放大，避免覆盖并压过离开的焦点卡。 */
-    private static final float TAP_LEFT_NEIGHBOR_SCALE_GAIN = 0f;
+    /** 左侧邻卡被焦点卡整体向外推开的距离占卡片宽度的比例。 */
+    private static final float TAP_LEFT_NEIGHBOR_SQUEEZE_FRACTION = 0.80f;
 
-    /** 点击后两侧卡片完全移出屏幕的时长。 */
-    private static final long TAP_CARD_EXIT_DURATION_MS = 230L;
+    /** 右侧卡片原本间距更大，只做较轻的整体外推。 */
+    private static final float TAP_RIGHT_NEIGHBOR_SQUEEZE_FRACTION = 0.52f;
+
+    /** 近邻相对远卡最多额外压缩的卡宽比例，限制整体挤压幅度。 */
+    private static final float TAP_NEIGHBOR_SQUEEZE_FRONT_FRACTION = 0.10f;
+
+    /** 第一张邻卡的额外挤压量向更远卡片衰减的速度。 */
+    private static final float TAP_NEIGHBOR_SQUEEZE_FALLOFF = 0.75f;
+
+    /** 点击后第一张邻卡对齐屏幕边缘时保留的内侧距离。 */
+    private static final float TAP_NEIGHBOR_EDGE_INSET_DP = 12f;
+
+    /** 每远一张卡片，传递到的推力衰减比例。 */
+    private static final float TAP_NEIGHBOR_PUSH_DECAY_PER_CARD = 0.06f;
+
+    /** 最远卡片仍保留的最小推力，避免首卡与后卡速度差不断放大。 */
+    private static final float TAP_NEIGHBOR_MIN_PUSH_FACTOR = 0.78f;
+
+    /** 点击后邻卡被焦点卡挤压避让的时长。 */
+    private static final long TAP_CARD_EXIT_DURATION_MS = 200L;
 
     /** 横向 Hub 预览图缩放动画时长。 */
     private static final long HUB_PREVIEW_DURATION_MS = 240L;
@@ -333,6 +369,101 @@ public final class AliceTabStackHelper {
     /** @return 当前样式是否允许把激活标签移动到模型末尾。 */
     public static boolean shouldReorderTabs() {
         return getStyle() != STYLE_HORIZONTAL_NO_REORDER;
+    }
+
+    /**
+     * @return 横向普通标签卡片背景色：网页主题色通过当前深浅色模式判断时优先使用，
+     *         否则沿用默认背景色。
+     */
+    public static @ColorInt int resolveHorizontalCardBackgroundColor(
+            android.content.Context context,
+            boolean isIncognito,
+            boolean isTabGroup,
+            @ColorInt int webThemeColor,
+            @ColorInt int defaultColor) {
+        if (!shouldUseHorizontalWebThemeColor(
+                context, isIncognito, isTabGroup, webThemeColor)) {
+            return defaultColor;
+        }
+        return org.chromium.ui.util.ColorUtils.getOpaqueColor(webThemeColor);
+    }
+
+    /**
+     * @return 横向普通标签卡片文字颜色：使用网页主题色时按背景明暗选择对比色。
+     */
+    public static @ColorInt int resolveHorizontalCardForegroundColor(
+            android.content.Context context,
+            boolean isIncognito,
+            boolean isTabGroup,
+            @ColorInt int webThemeColor,
+            @ColorInt int defaultColor) {
+        if (!shouldUseHorizontalWebThemeColor(
+                context, isIncognito, isTabGroup, webThemeColor)) {
+            return defaultColor;
+        }
+        return getHorizontalThemeForegroundColor(webThemeColor);
+    }
+
+    /**
+     * @return 横向普通标签卡片图标颜色：使用网页主题色时按背景明暗选择对比色。
+     */
+    public static ColorStateList resolveHorizontalCardForegroundTintList(
+            android.content.Context context,
+            boolean isIncognito,
+            boolean isTabGroup,
+            @ColorInt int webThemeColor,
+            ColorStateList defaultTintList) {
+        if (!shouldUseHorizontalWebThemeColor(
+                context, isIncognito, isTabGroup, webThemeColor)) {
+            return defaultTintList;
+        }
+        return ColorStateList.valueOf(getHorizontalThemeForegroundColor(webThemeColor));
+    }
+
+    public static boolean shouldUseHorizontalWebThemeColor(
+            android.content.Context context,
+            boolean isIncognito,
+            boolean isTabGroup,
+            @ColorInt int webThemeColor) {
+        if (isIncognito
+                || isTabGroup
+                || getEffectiveStyle() != STYLE_HORIZONTAL
+                || webThemeColor == android.graphics.Color.TRANSPARENT) {
+            return false;
+        }
+        if (org.chromium.ui.util.ColorUtils.inNightMode(context)) {
+            return org.chromium.ui.util.ColorUtils.getLightnessForColor(webThemeColor)
+                    <= MAX_NIGHT_WEB_THEME_LIGHTNESS;
+        }
+        return !org.chromium.ui.util.ColorUtils.isThemeColorTooBright(webThemeColor);
+    }
+
+    private static @ColorInt int getHorizontalThemeForegroundColor(@ColorInt int webThemeColor) {
+        return org.chromium.ui.util.ColorUtils.shouldUseLightForegroundOnBackground(webThemeColor)
+                ? android.graphics.Color.WHITE
+                : android.graphics.Color.BLACK;
+    }
+
+    /** @return 网页主题色；后台标签优先直接读取 WebContents，避免 Tab 缓存尚未同步。 */
+    public static @ColorInt int getTabThemeColor(@Nullable Tab tab) {
+        if (tab == null
+                || tab.isIncognito()
+                || !tab.isThemingAllowed()
+                || tab.isNativePage()) {
+            return TabState.UNSPECIFIED_THEME_COLOR;
+        }
+        @Nullable WebContents webContents = tab.getWebContents();
+        final @ColorInt int webThemeColor =
+                webContents != null
+                        ? webContents.getThemeColor()
+                        : TabState.UNSPECIFIED_THEME_COLOR;
+        final @ColorInt int themeColor =
+                webThemeColor != TabState.UNSPECIFIED_THEME_COLOR
+                        ? webThemeColor
+                        : tab.getThemeColor();
+        return themeColor == TabState.UNSPECIFIED_THEME_COLOR
+                ? TabState.UNSPECIFIED_THEME_COLOR
+                : themeColor;
     }
 
     /** @return Hub 预览动画时长；默认样式保持上游时长。 */
@@ -409,19 +540,6 @@ public final class AliceTabStackHelper {
                 (fullContentHeight - cardContentHeight) / 2);
     }
 
-    /** @return 小窗横向卡片底部需要补回的高度。 */
-    private static int getCompactCardHeightCompensationPx(RecyclerView recyclerView) {
-        @Nullable Activity activity =
-                org.chromium.base.ContextUtils.activityFromContext(
-                        recyclerView.getContext());
-        if (!isAliceCompactWindow(activity)) return 0;
-        final android.content.res.Resources resources = recyclerView.getResources();
-        return resources.getDimensionPixelSize(R.dimen.tab_grid_card_margin)
-                + resources.getDimensionPixelSize(R.dimen.tab_grid_card_thumbnail_margin)
-                + resources.getDimensionPixelSize(
-                        org.chromium.chrome.R.dimen.toolbar_hairline_height);
-    }
-
     /** @return 当前窗口是否比实际屏幕更窄或更矮；安卓小窗可能只缩短高度。 */
     @SuppressWarnings("deprecation")
     private static boolean isAliceCompactWindow(@Nullable Activity activity) {
@@ -429,117 +547,229 @@ public final class AliceTabStackHelper {
         if (org.chromium.ui.UiUtils.isInMultiWindowOrNarrowWindow(activity)) {
             return true;
         }
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
-            return false;
-        }
         android.view.WindowManager windowManager = activity.getWindowManager();
-        android.graphics.Rect currentBounds =
-                windowManager.getCurrentWindowMetrics().getBounds();
-        android.util.DisplayMetrics realMetrics = new android.util.DisplayMetrics();
-        windowManager.getDefaultDisplay().getRealMetrics(realMetrics);
-        if (realMetrics.widthPixels <= 0 || realMetrics.heightPixels <= 0) {
+        final Rect currentBounds = getCurrentWindowBoundsPx(activity);
+        final int maximumWidthPx;
+        final int maximumHeightPx;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            final Rect maximumBounds =
+                    windowManager.getMaximumWindowMetrics().getBounds();
+            maximumWidthPx = maximumBounds.width();
+            maximumHeightPx = maximumBounds.height();
+        } else {
+            final android.util.DisplayMetrics realMetrics = new android.util.DisplayMetrics();
+            windowManager.getDefaultDisplay().getRealMetrics(realMetrics);
+            maximumWidthPx = realMetrics.widthPixels;
+            maximumHeightPx = realMetrics.heightPixels;
+        }
+        if (maximumWidthPx <= 0 || maximumHeightPx <= 0) {
             return false;
         }
         return (long) currentBounds.width() * 100L
-                        < (long) realMetrics.widthPixels * 90L
+                        < (long) maximumWidthPx * 90L
                 || (long) currentBounds.height() * 100L
-                        < (long) realMetrics.heightPixels * 90L;
+                        < (long) maximumHeightPx * 90L;
+    }
+
+    /** @return 当前 App 窗口的真实边界；小窗不能回退到整块屏幕的 DisplayMetrics。 */
+    @SuppressWarnings("deprecation")
+    private static Rect getCurrentWindowBoundsPx(Activity activity) {
+        final Rect bounds = new Rect();
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            bounds.set(activity.getWindowManager().getCurrentWindowMetrics().getBounds());
+            if (bounds.width() > 0 && bounds.height() > 0) return bounds;
+        }
+        final View decorView = activity.getWindow().getDecorView();
+        if (decorView.getWidth() > 0 && decorView.getHeight() > 0) {
+            bounds.set(0, 0, decorView.getWidth(), decorView.getHeight());
+            return bounds;
+        }
+        decorView.getWindowVisibleDisplayFrame(bounds);
+        if (bounds.width() > 0 && bounds.height() > 0) {
+            bounds.set(0, 0, bounds.width(), bounds.height());
+            return bounds;
+        }
+        final android.util.DisplayMetrics metrics = activity.getResources().getDisplayMetrics();
+        bounds.set(0, 0, Math.max(1, metrics.widthPixels), Math.max(1, metrics.heightPixels));
+        return bounds;
+    }
+
+    /** @return RecyclerView 当前实际可用的内容宽度（不含 padding）。 */
+    private static int getRecyclerViewViewportWidth(RecyclerView recyclerView) {
+        return Math.max(
+                0,
+                recyclerView.getWidth()
+                        - recyclerView.getPaddingLeft()
+                        - recyclerView.getPaddingRight());
+    }
+
+    /** @return RecyclerView 当前实际可用的内容高度（不含 padding）。 */
+    private static int getRecyclerViewViewportHeight(RecyclerView recyclerView) {
+        return Math.max(
+                0,
+                recyclerView.getHeight()
+                        - recyclerView.getPaddingTop()
+                        - recyclerView.getPaddingBottom());
     }
 
     /**
-     * @return 卡片可用高度（px）：标签列表可视区去掉顶部工具栏和底部控制栏后的高度。
+     * @return 卡片可用高度（px）：窗口内容区与 RecyclerView 实际可视区取较小值，
+     *         避免某些小窗实现返回整屏窗口指标时卡片仍然过大。
      */
     private static int getCardAreaHeight(
             RecyclerView recyclerView, BrowserControlsStateProvider browserControls) {
-        return getCardAreaHeight(
-                recyclerView, browserControls, /* reserveToolbar= */ true);
-    }
-
-    private static int getCardAreaHeight(
-            RecyclerView recyclerView,
-            BrowserControlsStateProvider browserControls,
-            boolean reserveToolbar) {
         @Nullable Activity activity =
                 org.chromium.base.ContextUtils.activityFromContext(
                         recyclerView.getContext());
         final int contentHeight =
                 activity == null
-                        ? getContentHeight(recyclerView, reserveToolbar)
+                        ? getContentHeight(recyclerView, /* reserveToolbar= */ true)
                         : getFullWindowContentHeightPx(activity);
-        if (reserveToolbar && isAliceCompactWindow(activity)) {
-            return Math.max(
-                    0,
-                    contentHeight
-                            - recyclerView
+        final int cardAreaHeight;
+        if (isAliceCompactWindow(activity)) {
+            cardAreaHeight =
+                    Math.max(
+                            0,
+                            contentHeight
+                                    - recyclerView
+                                            .getResources()
+                                            .getDimensionPixelSize(
+                                                    org.chromium.chrome.R.dimen
+                                                            .toolbar_height_no_shadow));
+        } else {
+            // 整个窗口比原卡片祖容器多包含一条 Hub 工具栏；扣回固定工具栏高度以保持卡片原尺寸。
+            final int aliceHubToolbarReserve =
+                    activity != null
+                            ? recyclerView
                                     .getResources()
                                     .getDimensionPixelSize(
                                             org.chromium.chrome.R.dimen
-                                                    .toolbar_height_no_shadow));
+                                                    .toolbar_height_no_shadow)
+                            : 0;
+            cardAreaHeight =
+                    Math.max(
+                            0,
+                            contentHeight
+                                    - getVisibleBrowserControlsHeight(
+                                            recyclerView, browserControls)
+                                    - aliceHubToolbarReserve);
         }
-        // 整个窗口比原卡片祖容器多包含一条 Hub 工具栏；扣回固定工具栏高度以保持卡片原尺寸。
-        final int aliceHubToolbarReserve =
-                activity != null && !isAliceCompactWindow(activity)
-                        ? recyclerView
-                                .getResources()
-                                .getDimensionPixelSize(
-                                        org.chromium.chrome.R.dimen
-                                                .toolbar_height_no_shadow)
-                        : 0;
-        return Math.max(
-                0,
-                contentHeight
-                        - getVisibleBrowserControlsHeight(
-                                recyclerView, browserControls)
-                        - aliceHubToolbarReserve);
+        final int viewportHeight = getRecyclerViewViewportHeight(recyclerView);
+        return viewportHeight > 0
+                ? Math.min(cardAreaHeight, viewportHeight)
+                : cardAreaHeight;
     }
 
     /** @return 整个窗口内容区高度，不依赖卡片祖容器高度。 */
     private static int getFullWindowContentHeightPx(Activity activity) {
-        final View decorView = activity.getWindow().getDecorView();
-        final int fullWindowHeight =
-                decorView.getHeight() > 0
-                        ? decorView.getHeight()
-                        : activity.getResources().getDisplayMetrics().heightPixels;
-        return Math.max(0, fullWindowHeight - getWindowSystemBarsHeightPx(activity));
+        final Rect windowBounds = getCurrentWindowBoundsPx(activity);
+        return Math.max(0, windowBounds.height() - getWindowSystemBarsHeightPx(activity));
+    }
+
+    /**
+     * @return 横向卡片尺寸 [宽, 高]：先按实际可视区高度取固定比例，再按当前窗口的页面宽高比
+     *         求宽度；宽度受实际可视区宽度等比约束，因此小窗和横屏小窗都会整体缩小。
+     */
+    private static int[] getCardSizePx(
+            RecyclerView recyclerView,
+            BrowserControlsStateProvider browserControls) {
+        final int cardAreaHeight = getCardAreaHeight(recyclerView, browserControls);
+        @Nullable Activity activity =
+                org.chromium.base.ContextUtils.activityFromContext(
+                        recyclerView.getContext());
+        if (activity == null) {
+            return new int[] {
+                1, Math.max(1, Math.round(cardAreaHeight * CARD_HEIGHT_FRACTION))
+            };
+        }
+        final float cardHeightFraction =
+                isAliceCompactWindow(activity)
+                        ? COMPACT_CARD_HEIGHT_FRACTION
+                        : CARD_HEIGHT_FRACTION;
+        float cardHeight = cardAreaHeight * cardHeightFraction;
+        if (!isAliceCompactWindow(activity)) {
+            final int hairlineHeightPx =
+                    recyclerView
+                            .getResources()
+                            .getDimensionPixelSize(
+                                    org.chromium.chrome.R.dimen.toolbar_hairline_height);
+            cardHeight += hairlineHeightPx * 0.5f;
+        }
+        int cardHeightPx = Math.max(1, Math.round(cardHeight));
+        final int viewportHeight = getRecyclerViewViewportHeight(recyclerView);
+        if (viewportHeight > 0) {
+            cardHeightPx =
+                    Math.min(
+                            cardHeightPx,
+                            Math.max(
+                                    1,
+                                    Math.round(viewportHeight * cardHeightFraction)));
+        }
+
+        final android.content.res.Resources resources = activity.getResources();
+        final int cardMarginPx =
+                resources.getDimensionPixelSize(R.dimen.tab_grid_card_margin);
+        final int headerHeightPx =
+                resources.getDimensionPixelSize(R.dimen.tab_grid_card_header_height);
+        final int thumbnailMarginPx =
+                resources.getDimensionPixelSize(R.dimen.tab_grid_card_thumbnail_margin);
+        final int verticalInsetsPx =
+                headerHeightPx + 2 * cardMarginPx + thumbnailMarginPx;
+        final int horizontalInsetsPx = 2 * (cardMarginPx + thumbnailMarginPx);
+        final Rect windowBounds = getCurrentWindowBoundsPx(activity);
+        final int viewportWidth = getRecyclerViewViewportWidth(recyclerView);
+        final int windowWidthPx =
+                Math.max(
+                        1,
+                        viewportWidth > 0
+                                ? Math.min(windowBounds.width(), viewportWidth)
+                                : windowBounds.width());
+        final int chromeHeightPx = getWindowChromeHeightPx(activity);
+        final int inferredWindowHeightPx =
+                viewportHeight > 0
+                        ? viewportHeight + chromeHeightPx
+                        : windowBounds.height();
+        final int effectiveWindowHeightPx =
+                Math.max(
+                        1,
+                        windowBounds.height() > 0
+                                ? Math.min(windowBounds.height(), inferredWindowHeightPx)
+                                : inferredWindowHeightPx);
+        final float aspectRatio =
+                Math.max(
+                        0.01f,
+                        computePageAspectRatio(
+                                windowWidthPx, effectiveWindowHeightPx, chromeHeightPx));
+        int contentHeightPx = Math.max(1, cardHeightPx - verticalInsetsPx);
+        int contentWidthPx = Math.max(1, (int) Math.ceil(contentHeightPx * aspectRatio));
+
+        final int maxCardWidthPx =
+                Math.max(
+                        1,
+                        Math.min(
+                                windowWidthPx,
+                                Math.max(
+                                        horizontalInsetsPx + 1,
+                                        Math.round(windowWidthPx * cardHeightFraction))));
+        final int maxContentWidthPx = Math.max(1, maxCardWidthPx - horizontalInsetsPx);
+        if (contentWidthPx > maxContentWidthPx) {
+            contentWidthPx = maxContentWidthPx;
+            contentHeightPx = Math.max(1, (int) Math.floor(contentWidthPx / aspectRatio));
+            cardHeightPx = contentHeightPx + verticalInsetsPx;
+        }
+        final int cardWidthPx = Math.max(1, contentWidthPx + horizontalInsetsPx);
+        return new int[] {cardWidthPx, cardHeightPx};
     }
 
     /** @return 卡片高度（px）：不含顶部工具栏和底部控制栏。 */
     public static int getCardHeightPx(
             RecyclerView recyclerView, BrowserControlsStateProvider browserControls) {
-        return getCardHeightPx(
-                recyclerView, browserControls, /* reserveToolbar= */ true);
-    }
-
-    private static int getCardHeightPx(
-            RecyclerView recyclerView,
-            BrowserControlsStateProvider browserControls,
-            boolean reserveToolbar) {
-        float cardHeight =
-                getCardAreaHeight(recyclerView, browserControls, reserveToolbar)
-                        * CARD_HEIGHT_FRACTION;
-        if (reserveToolbar) {
-            @Nullable Activity activity =
-                    org.chromium.base.ContextUtils.activityFromContext(
-                            recyclerView.getContext());
-            if (!isAliceCompactWindow(activity)) {
-                final int hairlineHeightPx =
-                        recyclerView
-                                .getResources()
-                                .getDimensionPixelSize(
-                                        org.chromium.chrome.R.dimen.toolbar_hairline_height);
-                cardHeight += hairlineHeightPx * 0.5f;
-            }
-        }
-        int cardHeightPx = Math.max(1, Math.round(cardHeight));
-        if (reserveToolbar) {
-            cardHeightPx += getCompactCardHeightCompensationPx(recyclerView);
-        }
-        return cardHeightPx;
+        return getCardSizePx(recyclerView, browserControls)[1];
     }
 
     /**
      * @return 卡片宽度（px）：按窗口（App 窗口）的宽高比算，也就是「窗口高矮比例」，
-     *         卡片形状和窗口一致。
+     *         卡片形状和窗口一致；显式传入高度时仍沿用同一比例。
      */
     public static int getCardWidthPx(
             Activity activity,
@@ -550,15 +780,7 @@ public final class AliceTabStackHelper {
 
     public static int getCardWidthPx(
             RecyclerView recyclerView, BrowserControlsStateProvider browserControls) {
-        @Nullable Activity activity =
-                org.chromium.base.ContextUtils.activityFromContext(
-                        recyclerView.getContext());
-        if (activity == null) return 1;
-        final int referenceCardHeightPx =
-                getCardHeightPx(
-                        recyclerView, browserControls, /* reserveToolbar= */ false);
-        return getCardWidthPxFromHeight(
-                activity, referenceCardHeightPx, browserControls);
+        return getCardSizePx(recyclerView, browserControls)[0];
     }
 
     private static int getCardWidthPxFromHeight(
@@ -584,16 +806,16 @@ public final class AliceTabStackHelper {
     /** @return 网页内容区的宽高比（不含顶部工具栏和底部控制栏）。 */
     public static float getPageAspectRatio(
             Activity activity, BrowserControlsStateProvider browserControls) {
-        final View decorView = activity.getWindow().getDecorView();
-        final int windowWidth =
-                decorView.getWidth() > 0
-                        ? decorView.getWidth()
-                        : activity.getResources().getDisplayMetrics().widthPixels;
-        final int fullWindowHeight =
-                decorView.getHeight() > 0
-                        ? decorView.getHeight()
-                        : activity.getResources().getDisplayMetrics().heightPixels;
-        final int pageHeight = fullWindowHeight - getWindowChromeHeightPx(activity);
+        final Rect windowBounds = getCurrentWindowBoundsPx(activity);
+        return computePageAspectRatio(
+                windowBounds.width(),
+                windowBounds.height(),
+                getWindowChromeHeightPx(activity));
+    }
+
+    private static float computePageAspectRatio(
+            int windowWidth, int windowHeight, int chromeHeight) {
+        final int pageHeight = windowHeight - chromeHeight;
         if (windowWidth <= 0 || pageHeight <= 0) return 0.5f;
         return (float) windowWidth / pageHeight;
     }
@@ -1256,6 +1478,8 @@ public final class AliceTabStackHelper {
 
         private int mCachedWidth = -1;
         private int mCachedHeight = -1;
+        private int mCachedWindowWidth = -1;
+        private int mCachedWindowHeight = -1;
         private int mCachedTopControlsHeight = -1;
         private int mCachedBottomControlsHeight = -1;
         private int mCachedPaddingTop = -1;
@@ -1315,6 +1539,7 @@ public final class AliceTabStackHelper {
         private float mSwipeReplacementTargetProgress;
         private final ArrayList<AliceSwipeDismissal> mSwipeDismissals = new ArrayList<>();
         private boolean mSwipeReplacementCompletionInProgress;
+        private boolean mSwipeAwaitingDataRemoval;
         private boolean mSwipeUndoOffsetValid;
         private float mSwipeUndoRelativeOffset;
         private int mSwipeUndoRestoredPosition = RecyclerView.NO_POSITION;
@@ -1369,18 +1594,34 @@ public final class AliceTabStackHelper {
         public void onItemsAdded(
                 RecyclerView recyclerView, int positionStart, int itemCount) {
             super.onItemsAdded(recyclerView, positionStart, itemCount);
+            mChildDrawingOrder = new int[0];
         }
 
         @Override
         public void onItemsRemoved(
                 RecyclerView recyclerView, int positionStart, int itemCount) {
             super.onItemsRemoved(recyclerView, positionStart, itemCount);
+            mChildDrawingOrder = new int[0];
+            if (!mSwipeAwaitingDataRemoval) return;
+            mSwipeAwaitingDataRemoval = false;
+            mRecyclerView.removeCallbacks(mSnapRunnable);
+            mSnapPending = false;
+            final int remainingItemCount = getCurrentAdapterItemCount();
+            mProgress =
+                    remainingItemCount == 0
+                            ? 0f
+                            : clampProgress(mProgress, remainingItemCount);
+            mPendingScroll = false;
+            mPendingPosition = RecyclerView.NO_POSITION;
+            mRecyclerView.requestLayout();
+            mRecyclerView.post(this::snapToNearestCard);
         }
 
         @Override
         public void onItemsMoved(
                 RecyclerView recyclerView, int from, int to, int itemCount) {
             super.onItemsMoved(recyclerView, from, to, itemCount);
+            mChildDrawingOrder = new int[0];
         }
 
         @Override
@@ -1545,14 +1786,14 @@ public final class AliceTabStackHelper {
             mSwipeReplacementActive = true;
             mSwipeReplacementStartProgress = mProgress;
             final int nearestProgress = Math.round(mProgress);
-            // 只有关闭中心卡时才把焦点交给左侧卡片；关闭其他位置的卡片保持
-            // 当前中心不变，让右侧幸存卡片实际向左补一格。
+            // 删除发生在当前中心或其左侧时，焦点槽位同步左移一格；删除右侧卡片
+            // 保持当前中心不动。目标进度必须按删除后的卡片数约束，避免末位留空。
             mSwipeReplacementTargetProgress =
                     clampProgress(
-                            anchorPosition == nearestProgress
+                            anchorPosition <= nearestProgress
                                     ? mProgress - 1f
                                     : mProgress,
-                            itemCount);
+                            Math.max(0, itemCount - 1));
             return true;
         }
 
@@ -1724,6 +1965,8 @@ public final class AliceTabStackHelper {
             mSwipeFillPending = false;
             mDiagonalSwipeCandidate = false;
             mDiagonalDirectionBypassPending = false;
+            mSwipeAwaitingDataRemoval = true;
+            final int itemCountBeforeRemoval = getCurrentAdapterItemCount();
             runWithoutItemAnimations(
                     () -> {
                         for (AliceSwipeDismissal dismissal : dismissals) {
@@ -1731,9 +1974,18 @@ public final class AliceTabStackHelper {
                         }
                     });
             mSwipeReplacementCompletionInProgress = false;
+            if (getCurrentAdapterItemCount() >= itemCountBeforeRemoval) {
+                mSwipeAwaitingDataRemoval = false;
+                mProgress =
+                        clampProgress(
+                                mSwipeReplacementStartProgress,
+                                itemCountBeforeRemoval);
+            }
             mRecyclerView.requestLayout();
             mRecyclerView.post(this::restoreSwipeItemAnimatorWhenIdle);
-            mRecyclerView.post(this::snapToNearestCard);
+            if (!mSwipeAwaitingDataRemoval) {
+                snapToNearestCard();
+            }
         }
 
         boolean isSwipeFillAnimating(View child) {
@@ -1889,6 +2141,7 @@ public final class AliceTabStackHelper {
             mSwipeReplacementActive = false;
             mSwipeVirtualTargetActive = false;
             mSwipeDismissals.clear();
+            mSwipeAwaitingDataRemoval = false;
             mSwipeFillFrozen = false;
             mUserInteractionActive = false;
             mHasPredictedSnapProgress = false;
@@ -2426,16 +2679,23 @@ public final class AliceTabStackHelper {
             mSwipeFillAnimator = null;
             if (runningAnimator != null) runningAnimator.cancel();
             captureSwipeFillStartDistances();
+            final int positionAfterPreviousRemovals =
+                    anchorPosition - getSwipeDismissedCountBelow(anchorPosition);
             AliceSwipeDismissal candidate = new AliceSwipeDismissal(anchorPosition);
             mSwipeDismissals.add(candidate);
             mDismissingPosition = anchorPosition;
-            if (anchorPosition <= Math.round(mSwipeReplacementTargetProgress)) {
+            if (positionAfterPreviousRemovals
+                    <= Math.round(mSwipeReplacementTargetProgress)) {
                 candidate.targetShifted = true;
-                mSwipeReplacementTargetProgress =
-                        clampProgress(
-                                mSwipeReplacementTargetProgress - 1f,
-                                getCurrentAdapterItemCount());
+                mSwipeReplacementTargetProgress -= 1f;
             }
+            mSwipeReplacementTargetProgress =
+                    clampProgress(
+                            mSwipeReplacementTargetProgress,
+                            Math.max(
+                                    0,
+                                    getCurrentAdapterItemCount()
+                                            - mSwipeDismissals.size()));
             mProgress = mSwipeReplacementTargetProgress;
             mSwipeFillProgress = progress;
             mSwipeFillTargetLayoutApplied = false;
@@ -2449,11 +2709,15 @@ public final class AliceTabStackHelper {
             captureSwipeFillStartDistances();
             mSwipeDismissals.remove(candidate);
             if (candidate.targetShifted) {
-                mSwipeReplacementTargetProgress =
-                        clampProgress(
-                                mSwipeReplacementTargetProgress + 1f,
-                                getCurrentAdapterItemCount());
+                mSwipeReplacementTargetProgress += 1f;
             }
+            mSwipeReplacementTargetProgress =
+                    clampProgress(
+                            mSwipeReplacementTargetProgress,
+                            Math.max(
+                                    0,
+                                    getCurrentAdapterItemCount()
+                                            - mSwipeDismissals.size()));
             mSwipeFillProgress = 0f;
             mSwipeFillTargetLayoutApplied = false;
             mProgress = mSwipeReplacementTargetProgress;
@@ -2569,6 +2833,20 @@ public final class AliceTabStackHelper {
             animator.setInterpolator(
                     org.chromium.chrome.browser.hub.HubAnimationConstants
                             .ALICE_HUB_PREVIEW_INTERPOLATOR);
+            final @Nullable View leftFirst =
+                    findViewByPosition(mTapFocusPosition - 1);
+            final @Nullable View rightFirst =
+                    findViewByPosition(mTapFocusPosition + 1);
+            final float leftGroupTranslation =
+                    leftFirst == null
+                            ? 0f
+                            : getCardTapGroupTranslationX(
+                                    leftFirst, mTapFocusPosition - 1);
+            final float rightGroupTranslation =
+                    rightFirst == null
+                            ? 0f
+                            : getCardTapGroupTranslationX(
+                                    rightFirst, mTapFocusPosition + 1);
             animator.addUpdateListener(
                     animation -> {
                         final float progress = (float) animation.getAnimatedValue();
@@ -2585,9 +2863,11 @@ public final class AliceTabStackHelper {
                             float scaleGain =
                                     getTapNeighborScaleGain(
                                             position, mTapFocusPosition, distance);
-                            float translationX =
-                                    getCardExitTranslationX(
-                                            child, position, scaleGain, mTapFocusPosition);
+                            float squeezeTranslation =
+                                    position < mTapFocusPosition
+                                            ? leftGroupTranslation
+                                            : rightGroupTranslation;
+                            squeezeTranslation *= getTapNeighborPushFactor(distance);
 
                             float baseScale =
                                     getScaleForDistance(getEffectiveDistance(position));
@@ -2600,7 +2880,7 @@ public final class AliceTabStackHelper {
                                     baseScale + (targetScale - baseScale) * cardProgress);
                             child.setScaleY(
                                     baseScale + (targetScale - baseScale) * cardProgress);
-                            child.setTranslationX(translationX * cardProgress);
+                            child.setTranslationX(squeezeTranslation * cardProgress);
                             mTapAnimatingViews.put(child, true);
                         }
                         mRecyclerView.invalidate();
@@ -2705,19 +2985,16 @@ public final class AliceTabStackHelper {
                 float cardProgress =
                         getTapNeighborProgress(clampedProgress, distance);
                 float reverseProgress = 1f - cardProgress;
-                float exitTranslation =
-                        getCardExitTranslationX(
-                                child,
-                                position,
-                                scaleGain,
-                                mEnterFocusPosition);
+                float squeezeTranslation =
+                        getCardSqueezeTranslationX(
+                                child, position, mEnterFocusPosition);
                 child.setPivotX(child.getWidth() / 2f);
                 child.setPivotY(child.getHeight() / 2f);
                 child.setScaleX(
                         baseScale + (targetScale - baseScale) * reverseProgress);
                 child.setScaleY(
                         baseScale + (targetScale - baseScale) * reverseProgress);
-                child.setTranslationX(exitTranslation * reverseProgress);
+                child.setTranslationX(squeezeTranslation * reverseProgress);
                 mTapAnimatingViews.put(child, true);
             }
             mRecyclerView.invalidate();
@@ -2726,17 +3003,15 @@ public final class AliceTabStackHelper {
         private static float getTapNeighborProgress(float progress, int distance) {
             final float clampedProgress = Math.max(0f, Math.min(1f, progress));
             final float exponent =
-                    Math.min(2.2f, 0.55f + Math.max(0, distance - 1) * 0.22f);
+                    Math.min(
+                            1.06f,
+                            0.86f + Math.min(4, Math.max(0, distance - 1)) * 0.05f);
             return (float) Math.pow(clampedProgress, exponent);
         }
 
         private static float getTapNeighborScaleGain(
                 int position, int focusPosition, int distance) {
-            final float maxGain =
-                    position < focusPosition
-                            ? TAP_LEFT_NEIGHBOR_SCALE_GAIN
-                            : TAP_NEIGHBOR_SCALE_GAIN;
-            return maxGain / Math.max(1, distance);
+            return distance > 0 ? TAP_NEIGHBOR_SCALE_GAIN : 0f;
         }
 
         void resetTapAnimationIfNotEntering() {
@@ -2838,17 +3113,43 @@ public final class AliceTabStackHelper {
             return distance;
         }
 
-        float getCardExitTranslationX(
-                View card, int position, float scaleGain, int focusPosition) {
-            int cardWidthPx = card.getWidth();
-            float targetScale =
-                    getScaleForDistance(getEffectiveDistance(position)) + scaleGain;
-            final float scaledWidth = cardWidthPx * targetScale;
+        float getCardSqueezeTranslationX(View card, int position, int focusPosition) {
+            final int distance = Math.abs(position - focusPosition);
+            if (distance <= 0 || card.getWidth() <= 0) return 0f;
+            final float direction = position < focusPosition ? -1f : 1f;
+            final float baseFraction =
+                    position < focusPosition
+                            ? TAP_LEFT_NEIGHBOR_SQUEEZE_FRACTION
+                            : TAP_RIGHT_NEIGHBOR_SQUEEZE_FRACTION;
+            final float squeezeFraction =
+                    baseFraction
+                            + TAP_NEIGHBOR_SQUEEZE_FRONT_FRACTION
+                                    * (float)
+                                    Math.pow(
+                                            1f / distance,
+                                            TAP_NEIGHBOR_SQUEEZE_FALLOFF);
+            return direction * card.getWidth() * squeezeFraction;
+        }
+
+        float getCardTapGroupTranslationX(View firstCard, int firstPosition) {
+            if (firstCard.getWidth() <= 0) return 0f;
+            final float targetScale =
+                    getScaleForDistance(getEffectiveDistance(firstPosition))
+                            + TAP_NEIGHBOR_SCALE_GAIN;
+            final float scaledWidth = firstCard.getWidth() * targetScale;
             final float scaledLeft =
-                    card.getLeft() + (cardWidthPx - scaledWidth) / 2f;
-            return position < focusPosition
-                    ? Math.min(0f, -scaledLeft - scaledWidth)
-                    : Math.max(0f, getWidth() - scaledLeft);
+                    firstCard.getLeft() + (firstCard.getWidth() - scaledWidth) / 2f;
+            final float edgeInset = TAP_NEIGHBOR_EDGE_INSET_DP * mDensity;
+            return firstPosition < mTapFocusPosition
+                    ? Math.min(0f, edgeInset - scaledLeft - scaledWidth)
+                    : Math.max(0f, getWidth() - edgeInset - scaledLeft);
+        }
+
+        private static float getTapNeighborPushFactor(int distance) {
+            final int steps = Math.max(0, distance - 1);
+            return Math.max(
+                    TAP_NEIGHBOR_MIN_PUSH_FACTOR,
+                    1f / (1f + steps * TAP_NEIGHBOR_PUSH_DECAY_PER_CARD));
         }
 
         private boolean requestPredictiveSnap(float velocityX) {
@@ -2907,6 +3208,7 @@ public final class AliceTabStackHelper {
                     || mUserInteractionActive
                     || mSwipeCommitted
                     || mSwipeReplacementActive
+                    || mSwipeAwaitingDataRemoval
                     || mSwipePushActive) {
                 return;
             }
@@ -2920,7 +3222,8 @@ public final class AliceTabStackHelper {
                     || mReorderAnimator != null
                     || mReorderExpansionProgress > 0.001f
                     || mUserInteractionActive
-                    || mSwipeCommitted) {
+                    || mSwipeCommitted
+                    || mSwipeAwaitingDataRemoval) {
                 return;
             }
             if (mRecyclerView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {
@@ -2937,6 +3240,7 @@ public final class AliceTabStackHelper {
                     || mUserInteractionActive
                     || mSwipeCommitted
                     || mSwipeReplacementActive
+                    || mSwipeAwaitingDataRemoval
                     || mSwipePushActive) {
                 return;
             }
@@ -3087,6 +3391,7 @@ public final class AliceTabStackHelper {
             mSwipeReplacementActive = false;
             mSwipeVirtualTargetActive = false;
             mDismissingPosition = RecyclerView.NO_POSITION;
+            mSwipeAwaitingDataRemoval = false;
             mSwipePushAnchor = RecyclerView.NO_POSITION;
             mSwipePushProgress = 0f;
             mSwipePushActive = false;
@@ -3729,12 +4034,21 @@ public final class AliceTabStackHelper {
         private void refreshLayoutMetricsIfNeeded() {
             final int width = mRecyclerView.getWidth();
             final int height = mRecyclerView.getHeight();
+            @Nullable Activity activity =
+                    org.chromium.base.ContextUtils.activityFromContext(
+                            mRecyclerView.getContext());
+            final Rect windowBounds =
+                    activity == null ? new Rect() : getCurrentWindowBoundsPx(activity);
+            final int windowWidth = windowBounds.width();
+            final int windowHeight = windowBounds.height();
             final int topControlsHeight = mBrowserControls.getTopControlsHeight();
             final int bottomControlsHeight = mBrowserControls.getBottomControlsHeight();
             final int paddingTop = mRecyclerView.getPaddingTop();
             final int paddingBottom = mRecyclerView.getPaddingBottom();
             if (width == mCachedWidth
                     && height == mCachedHeight
+                    && windowWidth == mCachedWindowWidth
+                    && windowHeight == mCachedWindowHeight
                     && topControlsHeight == mCachedTopControlsHeight
                     && bottomControlsHeight == mCachedBottomControlsHeight
                     && paddingTop == mCachedPaddingTop
@@ -3744,6 +4058,8 @@ public final class AliceTabStackHelper {
 
             mCachedWidth = width;
             mCachedHeight = height;
+            mCachedWindowWidth = windowWidth;
+            mCachedWindowHeight = windowHeight;
             mCachedTopControlsHeight = topControlsHeight;
             mCachedBottomControlsHeight = bottomControlsHeight;
             mCachedPaddingTop = paddingTop;
@@ -3762,8 +4078,7 @@ public final class AliceTabStackHelper {
                                     (contentHeight - mCachedCardHeightPx) / 2
                                             + Math.round(
                                                     contentHeight * VERTICAL_BIAS_FRACTION))
-                            + getCompactToolbarHalfHeightPx(mRecyclerView)
-                            + getCompactCardHeightCompensationPx(mRecyclerView) / 2;
+                            + getCompactToolbarHalfHeightPx(mRecyclerView);
         }
 
         private int getLayoutCardWidthPx() {
@@ -3829,6 +4144,9 @@ sed -i '/^    private @Nullable OnLayoutChangeListener mListLayoutListener;$/a\
     /** 同一帧只调度一次可见卡片缩略图补装。 */\
     private boolean mAliceVisibleThumbnailRestoreScheduled;\
 \
+    /** 重入后下一帧强制刷新所有可见卡片的缩略图。 */\
+    private boolean mAliceRefreshVisibleThumbnailsAfterResume;\
+\
     /** 横向卡片尺寸更新已经排到本次布局结束之后。 */\
     private boolean mAliceCardLayoutUpdateScheduled;\
     // Alice patch end 0036\
@@ -3889,7 +4207,22 @@ sed -i '/^    private void updateGridCardLayout(int viewWidth) {$/i\
 \
     /** 布局完成后只补装当前实际附着的卡片，不为整份标签模型批量更新。 */\
     private void onAliceStackLayoutCompleted() {\
+        if (AliceTabStackHelper.isStackLayout(mRecyclerView)\
+                \&\& !mAliceCardLayoutUpdateScheduled) {\
+            mAliceCardLayoutUpdateScheduled = true;\
+            AliceTabStackHelper.postDeferred(\
+                    () -> {\
+                        mAliceCardLayoutUpdateScheduled = false;\
+                        if (AliceTabStackHelper.isStackLayout(mRecyclerView)) {\
+                            updateAliceStackCardLayout(mRecyclerView.getWidth());\
+                        }\
+                    });\
+        }\
         checkAwaitingLayout();\
+        if (mAliceRefreshVisibleThumbnailsAfterResume) {\
+            AliceTabStackHelper.postOnNextFrame(\
+                    this::refreshAliceVisibleThumbnailsAfterResume);\
+        }\
         if (mAliceVisibleThumbnailRestoreScheduled) return;\
         mAliceVisibleThumbnailRestoreScheduled = true;\
         AliceTabStackHelper.postOnNextFrame(\
@@ -3908,8 +4241,8 @@ sed -i '/^    private void updateGridCardLayout(int viewWidth) {$/i\
     }\
 \
     /**\
-     * 横向样式的卡片尺寸：高度 = 标签列表可视区高度 × CARD_HEIGHT_FRACTION，宽度按网页内容区\
-     * 宽高比计算，确保卡片比例与不含浏览器控制栏的网页一致。\
+     * 横向样式的卡片尺寸：高度 = 窗口与 RecyclerView 实际可视区较小值 × CARD_HEIGHT_FRACTION，\
+     * 宽度按窗口页面宽高比计算，并同时受实际可视区宽度等比约束，小窗切换后始终重新校准。\
      * 竖直方向的位置由 AliceTabStackHelper 的 ItemDecoration 居中。\
      */\
     private void updateAliceStackCardLayout(int viewWidth) {\
@@ -4600,6 +4933,7 @@ sed -i '/^    protected void onLayout(boolean changed, int l, int t, int r, int 
 ' "$path14"
 
 sed -i '/^        runOnNextLayoutRunnables();$/a\
+        // Alice patch start 0036\
         } finally {\
             sAliceLayoutPassCount--;\
         }\
@@ -4702,6 +5036,18 @@ sed -i 's|^            showAllTabs();$|            // Alice patch start 0036\
                 showAllTabs();\
             }\
             // Alice patch end 0036|' "$path4"
+
+sed -i '/^            setInitialScrollIndexOffset();$/a\
+            // Alice patch start 0036\
+            if (isVisible \&\& shouldRetainAliceTabSwitcherCoordinator()) {\
+                @Nullable TabSwitcherPaneCoordinator visibleCoordinator =\
+                        mTabSwitcherPaneCoordinatorSupplier.get();\
+                if (visibleCoordinator != null) {\
+                    visibleCoordinator.refreshAliceCurrentTabPreviewBeforeEntry();\
+                }\
+            }\
+            // Alice patch end 0036\
+' "$path4"
 
 sed -i '/^    private boolean mNativeInitialized;$/a\
     // Alice patch start 0036\
@@ -4928,6 +5274,16 @@ sed -i '/^    void updateTab(int index, Tab tab, boolean isUpdatingId, boolean q
         restoreAliceInitialThumbnailAt(modelIndex);\
     }\
 \
+    void refreshAliceThumbnailAtPosition(int modelIndex) {\
+        if (!mModelList.isValidIndex(modelIndex)) return;\
+        PropertyModel model = mModelList.get(modelIndex).model;\
+        if (!TabProperties.isTabOrTabGroup(model) || TabProperties.isTabGroupHeader(model)) {\
+            return;\
+        }\
+        int tabId = model.get(TAB_ID);\
+        if (tabId != Tab.INVALID_TAB_ID) updateThumbnailFetcher(model, tabId);\
+    }\
+\
     private void restoreAliceInitialThumbnailAt(int modelIndex) {\
         if (!mModelList.isValidIndex(modelIndex)) return;\
         PropertyModel model = mModelList.get(modelIndex).model;\
@@ -5086,6 +5442,16 @@ sed -i '/^                    public void didAddTab(/,/^                    }$/ 
                         }\
                         // Alice patch end 0036|' "$path8"
 
+# ---------- 19) 横向牌堆：新卡直接出现，不走整卡透明渐入 ----------
+sed -i '/^    public boolean animateAdd(ViewHolder holder) {$/,/^    }$/ s|^        endAnimation(holder);$|        endAnimation(holder);\
+        // Alice patch start 0036\
+        if (AliceTabStackHelper.isInStackLayout(holder.itemView)) {\
+            holder.itemView.setAlpha(1f);\
+            dispatchAddFinished(holder);\
+            return false;\
+        }\
+        // Alice patch end 0036|' "$path30"
+
 sed -i '/^        mObserverManager.addTabGroupObserver(tabModel);$/a\
         // Alice patch start 0036\
         mAliceDetachedTabObservers.clear();\
@@ -5239,9 +5605,35 @@ sed -i '/^    private void registerLayoutChangeListener() {$/i\
         return mMediator.isAliceTabListTracking();\
     }\
 \
+    /** @return 已布局过的横向牌堆是否可直接作为入场动画几何。 */\
+    boolean isAliceTabListGeometryReusable() {\
+        return mMediator.isAliceTabListTracking()\
+                \&\& mRecyclerView.getWidth() > 0\
+                \&\& mRecyclerView.getHeight() > 0;\
+    }\
+\
     /** 跳过全量 reset，只同步重入时可能变化的当前选中卡。 */\
     void resumeAliceTabList() {\
+        mAliceRefreshVisibleThumbnailsAfterResume = true;\
         mMediator.resumeAliceTabList();\
+        AliceTabStackHelper.postOnNextFrame(this::refreshAliceVisibleThumbnailsAfterResume);\
+    }\
+\
+    private void refreshAliceVisibleThumbnailsAfterResume() {\
+        if (!mAliceRefreshVisibleThumbnailsAfterResume\
+                || !AliceTabStackHelper.isStackLayout(mRecyclerView)\
+                || mRecyclerView.getChildCount() == 0) {\
+            return;\
+        }\
+        mAliceRefreshVisibleThumbnailsAfterResume = false;\
+        for (int i = 0; i < mRecyclerView.getChildCount(); i++) {\
+            @Nullable View child = mRecyclerView.getChildAt(i);\
+            if (child == null) continue;\
+            int position = mRecyclerView.getChildAdapterPosition(child);\
+            if (position != RecyclerView.NO_POSITION) {\
+                mMediator.refreshAliceThumbnailAtPosition(position);\
+            }\
+        }\
     }\
 \
     /** 当前标签截图返回后立即刷新卡片 fetcher。 */\
@@ -5304,7 +5696,6 @@ sed -i '/^                    mIsAnimatingSupplier.set(false);$/a\
                     if (mIsVisibleSupplier.get()\
                             \&\& coordinator != null\
                             \&\& shouldRetainAliceTabSwitcherCoordinator()) {\
-                        coordinator.refreshAliceCurrentTabPreviewBeforeEntry();\
                         coordinator.prefetchAliceThumbnails();\
                     }\
                     // Alice patch end 0036\
@@ -5372,6 +5763,144 @@ sed -i '/^    void setTabActionState(@TabActionState int tabActionState) {$/i\
 sed -i 's|^            if (sizeChanged) {$|            if (sizeChanged\n                    // Alice patch start 0036\n                    \&\& AliceTabStackHelper.getEffectiveStyle()\n                            != AliceTabStackHelper.STYLE_HORIZONTAL\n                    // Alice patch end 0036\n            ) {|' "$path18"
 
 sed -i '/^    public static void bindTab(/,/^    }$/ s|^        assertNonNull(propertyKey);$|&\n        // Alice patch start 0036\n        if (propertyKey == TabProperties.TAB_ACTION_STATE\n                \&\& AliceTabStackHelper.getEffectiveStyle()\n                        != AliceTabStackHelper.STYLE_HORIZONTAL) {\n            AliceTabStackHelper.resetCardTransform(view);\n        }\n        // Alice patch end 0036|' "$path18"
+
+# 横向普通标签卡片优先使用网页主题色；没有主题色时沿用原有默认背景。
+sed -i '/^    private static void updateColor($/,/^            @Nullable @TabGroupColorId Integer colorId) {$/c\
+    // Alice patch start 0036\
+    private static void updateColor(\
+            ViewLookupCachingFrameLayout rootView,\
+            boolean isIncognito,\
+            boolean isSelected,\
+            @Nullable @TabGroupColorId Integer colorId,\
+            @ColorInt int themeColor) {\
+    // Alice patch end 0036
+' "$path18"
+
+sed -i '/^                    model\.get(TabProperties\.TAB_GROUP_CARD_COLOR));$/c\
+                    // Alice patch start 0036\
+                    model.get(TabProperties.TAB_GROUP_CARD_COLOR),\
+                    model.get(TabProperties.THEME_COLOR)\
+                    // Alice patch end 0036\
+            );
+' "$path18"
+
+sed -i 's#^        } else if (TabProperties\.IS_SELECTED == propertyKey) {$#        } else if (TabProperties.IS_SELECTED == propertyKey\
+                // Alice patch start 0036\
+                || TabProperties.THEME_COLOR == propertyKey\
+                // Alice patch end 0036\
+        ) {#' "$path18"
+
+sed -i '/^                        cardView\.getContext(), isIncognito, backgroundColor));$/c\
+                        cardView.getContext(),\
+                        isIncognito,\
+                        // Alice patch start 0036\
+                        AliceTabStackHelper.resolveHorizontalCardBackgroundColor(\
+                                cardView.getContext(),\
+                                isIncognito, colorId != null, themeColor, backgroundColor)\
+                        // Alice patch end 0036\
+                ));
+' "$path18"
+
+sed -i '/^        titleView\.setTextColor($/,/^                        titleView\.getContext(), isIncognito, isSelected, colorId));$/c\
+        // Alice patch start 0036\
+        @ColorInt int aliceTitleColor =\
+                AliceTabStackHelper.resolveHorizontalCardForegroundColor(\
+                        titleView.getContext(),\
+                        isIncognito,\
+                        colorId != null,\
+                        themeColor,\
+                        TabCardThemeUtil.getTitleTextColor(\
+                                titleView.getContext(), isIncognito, isSelected, colorId));\
+        titleView.setTextColor(aliceTitleColor);\
+        // Alice patch end 0036
+' "$path18"
+
+sed -i '/^        alertIndicator\.setImageTintList($/,/^                        alertIndicator\.getContext(), isIncognito, isSelected));$/c\
+        // Alice patch start 0036\
+        alertIndicator.setImageTintList(\
+                AliceTabStackHelper.resolveHorizontalCardForegroundTintList(\
+                        alertIndicator.getContext(),\
+                        isIncognito,\
+                        colorId != null,\
+                        themeColor,\
+                        TabCardThemeUtil.getAlertIndicatorColorStateList(\
+                                alertIndicator.getContext(), isIncognito, isSelected)));\
+        // Alice patch end 0036
+' "$path18"
+
+sed -i '/^    private static void updateThumbnail($/i\
+    // Alice patch start 0036\
+    /**\
+     * 横向普通标签有可用网页主题色时，同步缩略图占位背景和图标对比色；否则清理覆盖值。\
+     */\
+    private static void updateAliceThemePlaceholder(\
+            TabThumbnailView thumbnail,\
+            boolean isIncognito,\
+            boolean isTabGroup,\
+            @ColorInt int themeColor) {\
+        final Context context = thumbnail.getContext();\
+        if (!AliceTabStackHelper.shouldUseHorizontalWebThemeColor(\
+                context, isIncognito, isTabGroup, themeColor)) {\
+            thumbnail.setAliceThemePlaceholderColors(null, null);\
+            return;\
+        }\
+        thumbnail.setAliceThemePlaceholderColors(\
+                AliceTabStackHelper.resolveHorizontalCardBackgroundColor(\
+                        context,\
+                        isIncognito,\
+                        isTabGroup,\
+                        themeColor,\
+                        android.graphics.Color.TRANSPARENT),\
+                AliceTabStackHelper.resolveHorizontalCardForegroundColor(\
+                        context,\
+                        isIncognito,\
+                        isTabGroup,\
+                        themeColor,\
+                        android.graphics.Color.TRANSPARENT));\
+    }\
+    // Alice patch end 0036\
+\
+' "$path18"
+
+sed -i '/^        thumbnail\.updateThumbnailPlaceholder($/i\
+        // Alice patch start 0036\
+        updateAliceThemePlaceholder(\
+                thumbnail,\
+                model.get(TabProperties.IS_INCOGNITO),\
+                model.get(TabProperties.TAB_GROUP_CARD_COLOR) != null,\
+                model.get(TabProperties.THEME_COLOR));\
+        // Alice patch end 0036\
+' "$path18"
+
+sed -i '/^        thumbnail\.updateThumbnailPlaceholder(isIncognito, isSelected, colorId);$/c\
+        // Alice patch start 0036\
+        updateAliceThemePlaceholder(\
+                thumbnail, isIncognito, colorId != null, themeColor);\
+        thumbnail.updateThumbnailPlaceholder(isIncognito, isSelected, colorId);\
+        // Alice patch end 0036
+' "$path18"
+
+sed -i 's#^                || TabProperties\.TAB_GROUP_CARD_COLOR == propertyKey) {$#                || TabProperties.TAB_GROUP_CARD_COLOR == propertyKey\
+                // Alice patch start 0036\
+                || TabProperties.THEME_COLOR == propertyKey\
+                // Alice patch end 0036\
+        ) {#' "$path18"
+
+sed -i '/^                    \.setTabActionButtonTint($/,/^                                    model\.get(TabProperties\.TAB_GROUP_CARD_COLOR)));$/c\
+            // Alice patch start 0036\
+                    .setTabActionButtonTint(\
+                            AliceTabStackHelper.resolveHorizontalCardForegroundTintList(\
+                                    view.getContext(),\
+                                    isIncognito,\
+                                    model.get(TabProperties.TAB_GROUP_CARD_COLOR) != null,\
+                                    model.get(TabProperties.THEME_COLOR),\
+                                    TabCardThemeUtil.getActionButtonTintList(\
+                                            view.getContext(),\
+                                            isIncognito,\
+                                            isSelected,\
+                                            model.get(TabProperties.TAB_GROUP_CARD_COLOR))));\
+            // Alice patch end 0036
+' "$path18"
 
 sed -i '/^    public static void onViewRecycled(PropertyModel model, View view) {$/a\
         // Alice patch start 0036\
@@ -5507,8 +6036,12 @@ sed -i '/^    private TabListItemOnClickListenerProvider getTabListItemOnClickLi
 sed -i '/^    public void setInitialScrollIndexOffset() {$/,/^    }$/c\
     // Alice patch start 0036\
     public void setInitialScrollIndexOffset() {\
+        if (AliceTabStackHelper.isStackLayout(\
+                mTabListCoordinator.getContainerView())) {\
+            mTabListCoordinator.resetAliceStackToCurrentTab();\
+            return;\
+        }\
         mMediator.setInitialScrollIndexOffset();\
-        mTabListCoordinator.resetAliceStackToCurrentTab();\
     }\
     // Alice patch end 0036\
 ' "$path13"
@@ -5703,6 +6236,10 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(final Tab tab) {$
 sed -i '/^    private void captureThumbnail($/,/^    }$/{
     s/mThumbnailScale/thumbnailScale/g
     s|^    private void captureThumbnail($|    // Alice patch start 0036\n    private void captureThumbnail(|
+    s|^            final Tab tab, boolean returnBitmap, @Nullable Callback<@Nullable Bitmap> callback) {$|            final Tab tab,\
+            boolean returnBitmap,\
+            boolean aliceIncludeToolbar,\
+            @Nullable Callback<@Nullable Bitmap> callback) {|
     s|^        long startTime = SystemClock.elapsedRealtime();$|&\n        final float thumbnailScale = getThumbnailScale();|
     s|Bitmap bitmap = cacheNativeTabThumbnail(tab);|Bitmap bitmap = cacheNativeTabThumbnail(tab, thumbnailScale);|
     s|^    }$|    // Alice patch end 0036\n    }|
@@ -6006,6 +6543,15 @@ sed -i '/^    void updateLayout() {$/a\
         if (mAliceStackStyle || mGridLayoutManager == null) return;\
         // Alice patch end 0036\
 ' "$path8"
+
+# 横向牌堆在隐藏前主动停止滚动；保留 Hub 容器后不再依赖 detach 中止滚动。
+sed -i '/^    void prepareHiding() {$/,/^    }$/ s|^        mMediator\.prepareHiding();$|        // Alice patch start 0036\
+        if (AliceTabStackHelper.isStackLayout(mRecyclerView)\
+                \&\& mRecyclerView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {\
+            mRecyclerView.stopScroll();\
+        }\
+        // Alice patch end 0036\
+        mMediator.prepareHiding();|' "$path1"
 
 # ---------- 12) TabListCoordinator：尺寸还没算出来时不要用 null 通知/取缩略图尺寸 ----------
 sed -i '/^    public void addTabListItemSizeChangedObserver(TabListItemSizeChangedObserver observer) {$/,/^    }$/ s|^        Size size = mMediator.getDefaultGridCardSize();$|&\n        // Alice patch start 0036\n        // 只有横向样式允许尺寸尚未布局完成。\n        if (AliceTabStackHelper.isStackLayout(mRecyclerView) \&\& size == null) return;\n        // Alice patch end 0036|' "$path1"
@@ -6447,6 +6993,26 @@ sed -i '/^            \/\/ Do this last so the Hub is ready to show again\.$/i\
             // Alice patch end 0036\
 ' "$path26"
 
+sed -i 's#^            mRootView\.addView(containerView, /\* index= \*/ 0, params);$#            // Alice patch start 0036\
+            // 横向样式保留 Hub 容器，避免每次显示重新 attach 整棵视图树。\
+            if (HubAnimationConstants.isAliceHorizontalStyle()\
+                    \&\& !org.chromium.base.SysUtils.isLowEndDevice()) {\
+                if (containerView.getParent() != mRootView) {\
+                    mRootView.addView(containerView, /* index= */ 0, params);\
+                }\
+            } else {\
+                mRootView.addView(containerView, /* index= */ 0, params);\
+            }\
+            // Alice patch end 0036#' "$path26"
+
+sed -i 's#^            mRootView\.removeView(containerView);$#            // Alice patch start 0036\
+            // 横向样式隐藏时不 detach Hub 容器，避免下次显示重新 attach。\
+            if (!HubAnimationConstants.isAliceHorizontalStyle()\
+                    || org.chromium.base.SysUtils.isLowEndDevice()) {\
+                mRootView.removeView(containerView);\
+            }\
+            // Alice patch end 0036#' "$path26"
+
 sed -i '/^    private void hideCurrentTab() {$/i\
     // Alice patch start 0036\
     private void showAliceDeferredReturnTab() {\
@@ -6468,3 +7034,92 @@ sed -i '/^    private void hideCurrentTab() {$/i\
     // Alice patch end 0036\
 \
 ' "$path26"
+
+# ---------- 17) TabThumbnailView：横向网页主题色覆盖缩略图占位背景 ----------
+sed -i '/^    private final Paint mPaint;$/a\
+    // Alice patch start 0036\
+    private @Nullable Integer mAliceThemePlaceholderBackgroundColor;\
+    private @Nullable Integer mAliceThemePlaceholderForegroundColor;\
+    // Alice patch end 0036\
+' "$path29"
+
+sed -i '/^    public void updateThumbnailPlaceholder($/i\
+    // Alice patch start 0036\
+    public void setAliceThemePlaceholderColors(\
+            @Nullable Integer backgroundColor, @Nullable Integer foregroundColor) {\
+        mAliceThemePlaceholderBackgroundColor = backgroundColor;\
+        mAliceThemePlaceholderForegroundColor = foregroundColor;\
+    }\
+    // Alice patch end 0036\
+\
+' "$path29"
+
+sed -i '/^        mBackgroundDrawable\.setColor($/,/^                        getContext(), isIncognito, isSelected \&\& !isThumbnailLoading(), colorId));$/c\
+        // Alice patch start 0036\
+        int placeholderColor =\
+                TabCardThemeUtil.getMiniThumbnailPlaceholderColor(\
+                        getContext(), isIncognito, isSelected \&\& !isThumbnailLoading(), colorId);\
+        mBackgroundDrawable.setColor(\
+                mAliceThemePlaceholderBackgroundColor != null\
+                        ? mAliceThemePlaceholderBackgroundColor\
+                        : placeholderColor);\
+        // Alice patch end 0036
+' "$path29"
+
+sed -i 's|^        mIconColor = newColor;$|        // Alice patch start 0036\n        mIconColor =\n                mAliceThemePlaceholderForegroundColor != null\n                        ? mAliceThemePlaceholderForegroundColor\n                        : newColor;\n        // Alice patch end 0036|' "$path29"
+
+# ---------- 18) 横向卡片：保存并实时更新网页主题色 ----------
+sed -i '/^    public static final WritableObjectPropertyKey<String> TITLE = new WritableObjectPropertyKey<>();$/a\
+    // Alice patch start 0036\
+    /** Web page theme color; transparent when the page has no theme color. */\
+    public static final WritableIntPropertyKey THEME_COLOR = new WritableIntPropertyKey();\
+    // Alice patch end 0036\
+' "$path27"
+
+sed -i '/^    private static final PropertyKey\[\] COMMON_KEYS_TAB_AND_GROUP_GRID =$/,/^            };$/ s#^                TITLE,$#                TITLE,\
+                // Alice patch start 0036\
+                THEME_COLOR,\
+                // Alice patch end 0036#' "$path27"
+
+sed -i '/^        mObserverManager\.addTabObserver(tab);$/a\
+        // Alice patch start 0036\
+        if (!mInBatchReset) {\
+            @Nullable PropertyModel model = getModelFromTabId(tab.getId());\
+            if (model != null) {\
+                model.set(\
+                        TabProperties.THEME_COLOR,\
+                        AliceTabStackHelper.getTabThemeColor(tab));\
+            }\
+        }\
+        // Alice patch end 0036\
+' "$path8"
+
+sed -i '/^                        \.with(TabProperties\.IS_INCOGNITO, tab\.isIncognito())$/a\
+                        // Alice patch start 0036\
+                        .with(\
+                                TabProperties.THEME_COLOR,\
+                                AliceTabStackHelper.getTabThemeColor(tab))\
+                        // Alice patch end 0036\
+' "$path8"
+
+sed -i '/^        model\.set(TabProperties\.IS_PINNED, tab\.getIsPinned());$/a\
+        // Alice patch start 0036\
+        model.set(\
+                TabProperties.THEME_COLOR,\
+                AliceTabStackHelper.getTabThemeColor(tab));\
+        // Alice patch end 0036\
+' "$path8"
+
+sed -i '/^    public void onDidStartNavigationInPrimaryMainFrame(/,/^    }$/ s|^    }$|    }\
+\
+    // Alice patch start 0036\
+    @Override\
+    public void onDidChangeThemeColor(Tab tab, int color) {\
+        if (!mMediator.isTrackingTabs()) return;\
+        @Nullable PropertyModel model = getModelFromTabId(tab.getId());\
+        if (model == null) return;\
+        model.set(\
+                TabProperties.THEME_COLOR,\
+                AliceTabStackHelper.getTabThemeColor(tab));\
+    }\
+    // Alice patch end 0036|' "$path28"

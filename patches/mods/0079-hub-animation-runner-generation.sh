@@ -211,6 +211,7 @@ sed -i '/^    public void cacheTabThumbnailWithCallback($/,/^    }$/c\
         captureThumbnail(\
                 tab,\
                 returnBitmap,\
+                /* aliceIncludeToolbar= */ true,\
                 (bitmap) -> {\
                     List<AliceCaptureWaiter> aliceWaiters =\
                             mAliceCaptureWaiters.remove(tabId);\

@@ -1,8 +1,8 @@
 #!/bin/bash
 # 标签管理页横向牌堆：为每张卡片添加柔和的圆角阴影。
 # 依赖 0036-tab-switcher-horizontal.sh。
-# 列表外阴影统一用单层离屏层取最大透明度并裁到卡片之外，避免嵌套 shader 合成开销；
-# 右卡阴影裁到所有已绘制左卡的并集，并排除当前卡，使上滑时仍能覆盖露出的其他左卡。
+# 列表外和卡片内阴影共用一次离屏合成：各区域互斥，并统一取阴影最大透明度，
+# 让右侧所有卡片都能压住左侧，同时任何位置都不会叠加多层阴影。
 # 预览层只补画紧邻右卡的一张圆角阴影，不再额外创建离屏层。
 # 所有层级、背景、触摸与绘制调整仅在横向样式启用；网格样式保持上游原始行为。
 
@@ -49,10 +49,27 @@ import android.graphics.Path;\
 
 sed -i '/^    private boolean mBlockTouchInput;$/a\
     // Alice patch start 0102\
-    private Path mAliceCardShadowLeftCardsPath = new Path();\
+    private boolean mAliceFastShadow;\
+    private Path mAliceCardShadowPreviousCardPath = new Path();\
     private Path mAliceCardShadowCurrentCardPath = new Path();\
+    private final ArrayList<View> mAliceCardShadowOrderedCards = new ArrayList<>();\
     private final ArrayList<View> mAliceCardShadowRightCards = new ArrayList<>();\
     // Alice patch end 0102
+' "$path2"
+
+sed -i '/^        mRunOnNextLayoutDelegate = new RunOnNextLayoutDelegate(this);$/a\
+        // Alice patch start 0102\
+        addOnScrollListener(\
+                new OnScrollListener() {\
+                    @Override\
+                    public void onScrollStateChanged(\
+                            RecyclerView recyclerView, int newState) {\
+                        if (newState == RecyclerView.SCROLL_STATE_IDLE) {\
+                            postInvalidateOnAnimation();\
+                        }\
+                    }\
+                });\
+        // Alice patch end 0102
 ' "$path2"
 
 sed -i '/^public class HubAnimationConstants {$/a\
@@ -97,6 +114,16 @@ sed -i '/^public class HubAnimationConstants {$/a\
         final @Nullable AliceCardShadowLayerController controller =\
                 sAliceCardShadowLayerController;\
         if (controller != null) controller.setEnabled(enabled);\
+    }\
+\
+    private static volatile boolean sAliceHubAnimating;\
+\
+    public static void setAliceHubAnimating(boolean animating) {\
+        sAliceHubAnimating = animating;\
+    }\
+\
+    public static boolean isAliceHubAnimating() {\
+        return sAliceHubAnimating;\
     }\
     // Alice patch end 0102
 ' "$path5"
@@ -599,6 +626,7 @@ sed -i '/^    private @Nullable Supplier<@Nullable List<View>> mAliceRightCardVi
     private static final Matrix sAliceCardShadowGlobalToPreview = new Matrix();\
     private static final Matrix sAliceCardShadowCardToPreview = new Matrix();\
     private static final Path sAliceCardShadowClipPath = new Path();\
+    private static final Path sAliceCardShadowRightCardsClipPath = new Path();\
     private static final Path sAliceCardShadowPreviewPath = new Path();\
     private static final RectF sAliceCardShadowCardBounds = new RectF();\
     private static final RectF sAliceCardShadowPreviewBounds = new RectF();\
@@ -720,6 +748,7 @@ sed -i '/^    protected void onDraw(Canvas canvas) {$/,/^    }$/c\
         }\
 \
         final int saveCount = canvas.save();\
+        sAliceCardShadowRightCardsClipPath.reset();\
         @Nullable View shadowCard = null;\
         for (int i = 0, size = cards.size(); i < size; i++) {\
             final View card = cards.get(i);\
@@ -745,7 +774,10 @@ sed -i '/^    protected void onDraw(Canvas canvas) {$/,/^    }$/c\
                     aliceCornerRadius,\
                     Path.Direction.CW);\
             sAliceCardShadowClipPath.transform(sAliceCardShadowCardToPreview);\
-            canvas.clipOutPath(sAliceCardShadowClipPath);\
+            sAliceCardShadowRightCardsClipPath.addPath(sAliceCardShadowClipPath);\
+        }\
+        if (!sAliceCardShadowRightCardsClipPath.isEmpty()) {\
+            canvas.clipOutPath(sAliceCardShadowRightCardsClipPath);\
         }\
         super.onDraw(canvas);\
         if (shadowCard != null) {\
@@ -797,40 +829,72 @@ sed -i '/^    protected void onLayout(boolean changed, int l, int t, int r, int 
             super.dispatchDraw(canvas);\
             return;\
         }\
-        mAliceCardShadowLeftCardsPath.reset();\
-        mAliceCardShadowCurrentCardPath.reset();\
-        AliceTabStackHelper.drawCardShadowBase(canvas, this);\
+        final boolean aliceFastShadow = isAliceFastShadow();\
+        if (aliceFastShadow) {\
+            mAliceCardShadowPreviousCardPath.reset();\
+            mAliceCardShadowCurrentCardPath.reset();\
+            AliceTabStackHelper.drawCardShadowBaseFast(canvas, this);\
+        }\
+        mAliceCardShadowOrderedCards.clear();\
         try {\
             super.dispatchDraw(canvas);\
+            if (!aliceFastShadow) {\
+                AliceTabStackHelper.drawCardShadows(\
+                        canvas, this, mAliceCardShadowOrderedCards);\
+            }\
         } finally {\
-            mAliceCardShadowLeftCardsPath.reset();\
-            mAliceCardShadowCurrentCardPath.reset();\
+            mAliceCardShadowOrderedCards.clear();\
         }\
     }\
 \
     @Override\
     public boolean drawChild(Canvas canvas, View child, long drawingTime) {\
-        if (!AliceTabStackHelper.isStackLayout(this)) {\
-            return super.drawChild(canvas, child, drawingTime);\
+        if (isAliceFastShadow()) {\
+            mAliceCardShadowCurrentCardPath.reset();\
+            final boolean hasCurrent =\
+                    AliceTabStackHelper.isStackLayout(this)\
+                            \&\& child.getVisibility() == View.VISIBLE\
+                            \&\& AliceTabStackHelper.shouldDrawCardShadow(child)\
+                            \&\& AliceTabStackHelper.appendCardShadowClipPath(\
+                                    this,\
+                                    child,\
+                                    mAliceCardShadowCurrentCardPath);\
+            if (hasCurrent \&\& !mAliceCardShadowPreviousCardPath.isEmpty()) {\
+                AliceTabStackHelper.drawCardShadowFast(\
+                        canvas,\
+                        this,\
+                        child,\
+                        mAliceCardShadowPreviousCardPath);\
+            }\
+            final boolean drawn = super.drawChild(canvas, child, drawingTime);\
+            if (hasCurrent) {\
+                final Path previousPath = mAliceCardShadowPreviousCardPath;\
+                mAliceCardShadowPreviousCardPath = mAliceCardShadowCurrentCardPath;\
+                mAliceCardShadowCurrentCardPath = previousPath;\
+            } else {\
+                mAliceCardShadowCurrentCardPath.reset();\
+            }\
+            return drawn;\
         }\
-        mAliceCardShadowCurrentCardPath.reset();\
-        final boolean hasCurrent = AliceTabStackHelper.appendCardShadowClipPath(\
-                this, child, mAliceCardShadowCurrentCardPath);\
-        if (hasCurrent) {\
-            AliceTabStackHelper.drawCardShadow(\
-                    canvas,\
-                    this,\
-                    child,\
-                    mAliceCardShadowLeftCardsPath,\
-                    mAliceCardShadowCurrentCardPath);\
+        if (AliceTabStackHelper.isStackLayout(this)\
+                \&\& child.getVisibility() == View.VISIBLE\
+                \&\& AliceTabStackHelper.shouldDrawCardShadow(child)) {\
+            mAliceCardShadowOrderedCards.add(child);\
         }\
-        final boolean drawn = super.drawChild(canvas, child, drawingTime);\
-        if (hasCurrent) {\
-            mAliceCardShadowLeftCardsPath.addPath(\
-                    mAliceCardShadowCurrentCardPath);\
-        }\
-        mAliceCardShadowCurrentCardPath.reset();\
-        return drawn;\
+        return super.drawChild(canvas, child, drawingTime);\
+    }\
+\
+    public void setAliceFastShadow(boolean fast) {\
+        if (mAliceFastShadow == fast) return;\
+        mAliceFastShadow = fast;\
+        invalidate();\
+    }\
+\
+    private boolean isAliceFastShadow() {\
+        return mAliceFastShadow\
+                || getScrollState() != RecyclerView.SCROLL_STATE_IDLE\
+                || org.chromium.chrome.browser.hub.HubAnimationConstants\
+                        .isAliceHubAnimating();\
     }\
     // Alice patch end 0102\
 \
@@ -849,7 +913,10 @@ sed -i '/^        ArrayList<View> cards = new ArrayList<>();$/,/^        return 
                     || getChildAdapterPosition(child) <= anchorPosition) {\
                 continue;\
             }\
-            final @Nullable View card = child.findViewById(R.id.card_view);\
+            final @Nullable View card =\
+                    child instanceof ViewLookupCachingFrameLayout root\
+                            ? root.fastFindViewById(R.id.card_view)\
+                            : child.findViewById(R.id.card_view);\
             cards.add(card != null ? card : child);\
         }\
         return cards;\
@@ -880,6 +947,7 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
     // Alice patch start 0102\
     private static final float ALICE_CARD_SHADOW_RADIUS_DP = 54f;\
     private static final float ALICE_CARD_SHADOW_BITMAP_MARGIN_DP = 128f;\
+    private static final float ALICE_CARD_SHADOW_ENTER_CLEARANCE_DP = 16f;\
     private static final float ALICE_CARD_SHADOW_BITMAP_SCALE = 0.25f;\
     private static final float ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE =\
             1f / ALICE_CARD_SHADOW_BITMAP_SCALE;\
@@ -893,11 +961,13 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
     };\
     private static final Paint sAliceCardShadowBitmapPaint =\
             new Paint(Paint.FILTER_BITMAP_FLAG);\
+    private static final Paint sAliceCardShadowCoveragePaint =\
+            createCardShadowCoveragePaint();\
     private static final Paint sAliceCardShadowUnionPaint =\
             createCardShadowUnionPaint();\
     private static final Paint sAliceCardShadowCompositePaint =\
             createCardShadowCompositePaint();\
-    private static final Path sAliceCardShadowAllCardsPath = new Path();\
+    private static final Path sAliceCardShadowSuffixPath = new Path();\
     private static final Path sAliceCardShadowLocalPath = new Path();\
     private static final Matrix sAliceCardShadowCardMatrix = new Matrix();\
     private static final Matrix sAliceCardShadowPreviewToGlobal = new Matrix();\
@@ -907,9 +977,8 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
     private static final RectF sAliceCardShadowLayerBounds = new RectF();\
     private static final Rect sAliceCardShadowScratchClip = new Rect();\
     private static @Nullable Class<?> sAliceCardShadowLayoutClass;\
-    private static @Nullable View sAliceCardShadowFirstVisibleView;\
-    private static int sAliceCardShadowBaseVisibleCount;\
     private static @Nullable Bitmap sAliceCardShadowBitmap;\
+    private static @Nullable Bitmap sAliceCardShadowCoverageBitmap;\
     private static int sAliceCardShadowRootWidth;\
     private static int sAliceCardShadowRootHeight;\
     private static int sAliceCardShadowCardLeft;\
@@ -917,10 +986,15 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
     private static int sAliceCardShadowCardRight;\
     private static int sAliceCardShadowCardBottom;\
     private static int sAliceCardShadowMarginPx;\
+    private static float sAliceCardShadowAlphaLeft;\
+    private static float sAliceCardShadowAlphaTop;\
+    private static float sAliceCardShadowAlphaRight;\
+    private static float sAliceCardShadowAlphaBottom;\
     private static float sAliceCardShadowDensity;\
     private static float sAliceCardShadowCornerRadiusPx;\
     private static boolean sAliceCardShadowNightMode;\
     private static boolean sAliceCardShadowCacheValidated;\
+    private static boolean sAliceCardShadowLocalPathValid;\
     private static final WeakHashMap<ViewGroup, AliceCardShadowViewState>\
             sAliceCardShadowAncestorStates = new WeakHashMap<>();\
     private static final WeakHashMap<RecyclerView, AliceCardShadowRecyclerViewState>\
@@ -964,9 +1038,16 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
                 AliceTabStackHelper::drawPreviewCardShadows);\
     }\
 \
-    private static Paint createCardShadowUnionPaint() {\
+    private static Paint createCardShadowCoveragePaint() {\
         final Paint paint =\
                 new Paint(Paint.FILTER_BITMAP_FLAG);\
+        paint.setXfermode(\
+                new PorterDuffXfermode(PorterDuff.Mode.LIGHTEN));\
+        return paint;\
+    }\
+\
+    private static Paint createCardShadowUnionPaint() {\
+        final Paint paint = createCardShadowCoveragePaint();\
         paint.setColorFilter(\
                 new ColorMatrixColorFilter(\
                         new ColorMatrix(\
@@ -976,8 +1057,6 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
                                     0f, 0f, 0f, 1f, 0f,\
                                     0f, 0f, 0f, 0f, 255f\
                                 })));\
-        paint.setXfermode(\
-                new PorterDuffXfermode(PorterDuff.Mode.LIGHTEN));\
         return paint;\
     }\
 \
@@ -1017,17 +1096,17 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
 \
 ' "$path1"
 
-# 进入 Hub 时，右侧卡片连同阴影一起从屏幕外移入，避免阴影首帧突然出现。
-sed -i '/^                child\.setTranslationX(exitTranslation \* reverseProgress);$/c\
+# 进入 Hub 时，右侧卡片只保留少量阴影余量，避免起始位移过大。
+sed -i '/^                child\.setTranslationX(squeezeTranslation \* reverseProgress);$/c\
                 // Alice patch start 0102\
                 final float aliceShadowClearance =\
                         position > mEnterFocusPosition\
-                                ? ALICE_CARD_SHADOW_BITMAP_MARGIN_DP\
+                                ? ALICE_CARD_SHADOW_ENTER_CLEARANCE_DP\
                                         * mDensity\
                                         * targetScale\
                                 : 0f;\
                 child.setTranslationX(\
-                        (exitTranslation + aliceShadowClearance) * reverseProgress);\
+                        (squeezeTranslation + aliceShadowClearance) * reverseProgress);\
                 // Alice patch end 0102
 ' "$path1"
 
@@ -1194,6 +1273,64 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
         bitmap.setPixels(pixels, 0, width, 0, 0, width, height);\
     }\
 \
+    private static @Nullable Bitmap createCardShadowCoverageBitmap(\
+            Bitmap shadowBitmap, int marginPx) {\
+        try {\
+            final int width = shadowBitmap.getWidth();\
+            final int height = shadowBitmap.getHeight();\
+            final int[] pixels = new int[width * height];\
+            shadowBitmap.getPixels(pixels, 0, width, 0, 0, width, height);\
+            int minX = width;\
+            int minY = height;\
+            int maxX = -1;\
+            int maxY = -1;\
+            for (int i = 0; i < pixels.length; i++) {\
+                final int alpha = pixels[i] >>> 24;\
+                if (alpha != 0) {\
+                    final int x = i % width;\
+                    final int y = i / width;\
+                    if (x < minX) minX = x;\
+                    if (y < minY) minY = y;\
+                    if (x > maxX) maxX = x;\
+                    if (y > maxY) maxY = y;\
+                }\
+                pixels[i] =\
+                        0xff000000 | alpha | (alpha << 8) | (alpha << 16);\
+            }\
+            if (maxX >= minX \&\& maxY >= minY) {\
+                sAliceCardShadowAlphaLeft =\
+                        Math.max(0, minX - 1)\
+                                        * ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE\
+                                - marginPx;\
+                sAliceCardShadowAlphaTop =\
+                        Math.max(0, minY - 1)\
+                                        * ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE\
+                                - marginPx;\
+                sAliceCardShadowAlphaRight =\
+                        Math.min(width, maxX + 2)\
+                                        * ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE\
+                                - marginPx;\
+                sAliceCardShadowAlphaBottom =\
+                        Math.min(height, maxY + 2)\
+                                        * ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE\
+                                - marginPx;\
+            } else {\
+                sAliceCardShadowAlphaLeft = 0f;\
+                sAliceCardShadowAlphaTop = 0f;\
+                sAliceCardShadowAlphaRight = 0f;\
+                sAliceCardShadowAlphaBottom = 0f;\
+            }\
+            final Bitmap coverageBitmap =\
+                    Bitmap.createBitmap(\
+                            width, height, Bitmap.Config.ARGB_8888);\
+            coverageBitmap.setPixels(\
+                    pixels, 0, width, 0, 0, width, height);\
+            return coverageBitmap;\
+        } catch (OutOfMemoryError ex) {\
+            return null;\
+        }\
+    }\
+\
     private static @Nullable Bitmap getCardShadowBitmap(\
             View resourceHost, View cardRoot) {\
         final int cardRootWidth = cardRoot.getWidth();\
@@ -1285,6 +1422,8 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                 cornerRadiusInBitmap,\
                 clearPaint);\
         ditherCardShadowBitmap(bitmap, maxAlpha);\
+        sAliceCardShadowCoverageBitmap =\
+                createCardShadowCoverageBitmap(bitmap, marginPx);\
         sAliceCardShadowBitmap = bitmap;\
         sAliceCardShadowLayoutClass = cardRoot.getClass();\
         sAliceCardShadowRootWidth = cardRootWidth;\
@@ -1298,7 +1437,55 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
         sAliceCardShadowCornerRadiusPx = cornerRadiusPx;\
         sAliceCardShadowNightMode = nightMode;\
         sAliceCardShadowCacheValidated = true;\
+        sAliceCardShadowLocalPathValid = false;\
         return bitmap;\
+    }\
+\
+    private static void drawPreviewCardShadows(\
+            Canvas canvas, View preview, View cardView) {\
+        sAliceCardShadowCacheValidated = false;\
+        final @Nullable View cardRoot = findCardRoot(cardView);\
+        if (cardRoot == null\
+                || cardRoot.getWidth() <= 0\
+                || cardRoot.getHeight() <= 0) {\
+            return;\
+        }\
+        final @Nullable Bitmap bitmap =\
+                getCardShadowBitmap(preview, cardRoot);\
+        if (bitmap == null) return;\
+        sAliceCardShadowPreviewToGlobal.reset();\
+        preview.transformMatrixToGlobal(sAliceCardShadowPreviewToGlobal);\
+        sAliceCardShadowGlobalToPreview.reset();\
+        if (!sAliceCardShadowPreviewToGlobal.invert(\
+                sAliceCardShadowGlobalToPreview)) {\
+            return;\
+        }\
+        sAliceCardShadowCardToPreview.reset();\
+        cardRoot.transformMatrixToGlobal(sAliceCardShadowCardToPreview);\
+        sAliceCardShadowCardToPreview.postConcat(sAliceCardShadowGlobalToPreview);\
+        sAliceCardShadowScratchRect.set(\
+                sAliceCardShadowAlphaLeft,\
+                sAliceCardShadowAlphaTop,\
+                sAliceCardShadowAlphaRight,\
+                sAliceCardShadowAlphaBottom);\
+        sAliceCardShadowCardToPreview.mapRect(sAliceCardShadowScratchRect);\
+        if (!sAliceCardShadowScratchRect.intersect(\
+                0f, 0f, preview.getWidth(), preview.getHeight())) {\
+            return;\
+        }\
+        final int marginPx = sAliceCardShadowMarginPx;\
+        final int saveCount = canvas.save();\
+        canvas.concat(sAliceCardShadowCardToPreview);\
+        canvas.translate(-marginPx, -marginPx);\
+        canvas.scale(\
+                ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE,\
+                ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE);\
+        canvas.drawBitmap(\
+                bitmap,\
+                0f,\
+                0f,\
+                sAliceCardShadowBitmapPaint);\
+        canvas.restoreToCount(saveCount);\
     }\
 \
     private static void setCardToParentMatrix(View cardRoot, Matrix out) {\
@@ -1340,6 +1527,7 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                 || cardView.getHeight() <= 0) {\
             return -1f;\
         }\
+        sAliceCardShadowLocalPathValid = false;\
         sAliceCardShadowScratchRect.set(\
                 contentView.getLeft() + cardView.getLeft(),\
                 contentView.getTop() + cardView.getTop(),\
@@ -1358,14 +1546,16 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
         final float cornerRadiusPx =\
                 fillCardShadowOutlineRect(resourceHost, cardRoot);\
         if (cornerRadiusPx < 0f) return false;\
-        sAliceCardShadowLocalPath.reset();\
-        sAliceCardShadowLocalPath.addRoundRect(\
-                sAliceCardShadowScratchRect,\
-                cornerRadiusPx,\
-                cornerRadiusPx,\
-                Path.Direction.CW);\
-        sAliceCardShadowLocalPath.transform(cardToHost);\
-        out.addPath(sAliceCardShadowLocalPath);\
+        if (!sAliceCardShadowLocalPathValid) {\
+            sAliceCardShadowLocalPath.reset();\
+            sAliceCardShadowLocalPath.addRoundRect(\
+                    sAliceCardShadowScratchRect,\
+                    cornerRadiusPx,\
+                    cornerRadiusPx,\
+                    Path.Direction.CW);\
+            sAliceCardShadowLocalPathValid = true;\
+        }\
+        out.addPath(sAliceCardShadowLocalPath, cardToHost);\
         return true;\
     }\
 \
@@ -1377,14 +1567,13 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                 out, parent, child, sAliceCardShadowCardMatrix);\
     }\
 \
-    private static boolean mapCardShadowBoundsToParent(\
-            View child, int marginPx) {\
+    private static boolean mapCardShadowAlphaBoundsToParent(View child) {\
         setCardToParentMatrix(child, sAliceCardShadowCardMatrix);\
         sAliceCardShadowScratchRect.set(\
-                -marginPx,\
-                -marginPx,\
-                child.getWidth() + marginPx,\
-                child.getHeight() + marginPx);\
+                sAliceCardShadowAlphaLeft,\
+                sAliceCardShadowAlphaTop,\
+                sAliceCardShadowAlphaRight,\
+                sAliceCardShadowAlphaBottom);\
         sAliceCardShadowCardMatrix.mapRect(sAliceCardShadowScratchRect);\
         return sAliceCardShadowScratchRect.intersect(\
                 sAliceCardShadowScratchClip.left,\
@@ -1393,22 +1582,154 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                 sAliceCardShadowScratchClip.bottom);\
     }\
 \
-    private static boolean buildBaseCardShadowLayerBounds(\
+    private static boolean buildCardShadowLayerBounds(\
             Canvas canvas,\
-            RecyclerView parent) {\
+            ArrayList<View> cards) {\
         if (!canvas.getClipBounds(sAliceCardShadowScratchClip)\
                 || sAliceCardShadowScratchClip.isEmpty()) {\
             return false;\
+        }\
+        boolean hasBounds = false;\
+        sAliceCardShadowLayerBounds.setEmpty();\
+        for (int i = 0; i < cards.size(); i++) {\
+            final View child = cards.get(i);\
+            if (child.getWidth() <= 0 || child.getHeight() <= 0) continue;\
+            if (!mapCardShadowAlphaBoundsToParent(child)) continue;\
+            if (!hasBounds) {\
+                sAliceCardShadowLayerBounds.set(sAliceCardShadowScratchRect);\
+                hasBounds = true;\
+            } else {\
+                sAliceCardShadowLayerBounds.union(sAliceCardShadowScratchRect);\
+            }\
+        }\
+        return hasBounds;\
+    }\
+\
+    private static void drawCardShadowBitmap(\
+            Canvas canvas,\
+            Bitmap bitmap,\
+            int marginPx,\
+            Paint paint) {\
+        final int saveCount = canvas.save();\
+        try {\
+            canvas.concat(sAliceCardShadowCardMatrix);\
+            canvas.translate(-marginPx, -marginPx);\
+            canvas.scale(\
+                    ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE,\
+                    ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE);\
+            canvas.drawBitmap(bitmap, 0f, 0f, paint);\
+        } finally {\
+            canvas.restoreToCount(saveCount);\
+        }\
+    }\
+\
+    public static void drawCardShadowFast(\
+            Canvas canvas,\
+            RecyclerView parent,\
+            View shadowCard,\
+            Path targetPath) {\
+        if (!shouldDrawCardShadow(shadowCard) || targetPath.isEmpty()) return;\
+        final @Nullable Bitmap bitmap = getCardShadowBitmap(parent, shadowCard);\
+        if (bitmap == null) return;\
+        final int marginPx = sAliceCardShadowMarginPx;\
+        if (!mapCardShadowAlphaBoundsToParent(shadowCard)) return;\
+        final int saveCount = canvas.save();\
+        try {\
+            canvas.clipPath(targetPath);\
+            drawCardShadowBitmap(\
+                    canvas,\
+                    bitmap,\
+                    marginPx,\
+                    sAliceCardShadowBitmapPaint);\
+        } finally {\
+            canvas.restoreToCount(saveCount);\
+        }\
+    }\
+\
+    public static void drawCardShadows(\
+            Canvas canvas,\
+            RecyclerView parent,\
+            ArrayList<View> cards) {\
+        if (!isStackLayout(parent) || cards.isEmpty()) return;\
+        sAliceCardShadowCacheValidated = false;\
+        @Nullable View firstCard = null;\
+        for (int i = 0; i < cards.size(); i++) {\
+            final View card = cards.get(i);\
+            if (card.getWidth() > 0 && card.getHeight() > 0) {\
+                firstCard = card;\
+                break;\
+            }\
+        }\
+        if (firstCard == null) return;\
+        final @Nullable Bitmap firstBitmap =\
+                getCardShadowBitmap(parent, firstCard);\
+        if (firstBitmap == null) return;\
+        final @Nullable Bitmap coverageBitmap = sAliceCardShadowCoverageBitmap;\
+        final Bitmap unionBitmap =\
+                coverageBitmap != null ? coverageBitmap : firstBitmap;\
+        final Paint unionPaint =\
+                coverageBitmap != null\
+                        ? sAliceCardShadowCoveragePaint\
+                        : sAliceCardShadowUnionPaint;\
+        final int marginPx =\
+                Math.round(\
+                        ALICE_CARD_SHADOW_BITMAP_MARGIN_DP\
+                                * parent.getResources().getDisplayMetrics().density);\
+        if (!buildCardShadowLayerBounds(canvas, cards)) return;\
+        final int layerSaveCount =\
+                canvas.saveLayer(\
+                        sAliceCardShadowLayerBounds,\
+                        sAliceCardShadowCompositePaint);\
+        try {\
+            sAliceCardShadowSuffixPath.reset();\
+            for (int i = cards.size() - 1; i >= 0; i--) {\
+                final View shadowCard = cards.get(i);\
+                if (shadowCard.getWidth() <= 0\
+                        || shadowCard.getHeight() <= 0) {\
+                    continue;\
+                }\
+                if (!appendCardShadowClipPath(\
+                        parent, shadowCard, sAliceCardShadowSuffixPath)) {\
+                    continue;\
+                }\
+                if (!mapCardShadowAlphaBoundsToParent(shadowCard)) {\
+                    continue;\
+                }\
+                final int clipSaveCount = canvas.save();\
+                try {\
+                    canvas.clipOutPath(sAliceCardShadowSuffixPath);\
+                    drawCardShadowBitmap(\
+                            canvas,\
+                            unionBitmap,\
+                            marginPx,\
+                            unionPaint);\
+                } finally {\
+                    canvas.restoreToCount(clipSaveCount);\
+                }\
+            }\
+        } finally {\
+            canvas.restoreToCount(layerSaveCount);\
+        }\
+    }\
+\
+    public static void drawCardShadowBaseFast(\
+            Canvas canvas, RecyclerView parent) {\
+        if (!isStackLayout(parent) || parent.getChildCount() == 0) return;\
+        sAliceCardShadowCacheValidated = false;\
+        if (!canvas.getClipBounds(sAliceCardShadowScratchClip)\
+                || sAliceCardShadowScratchClip.isEmpty()) {\
+            return;\
         }\
         final int marginPx =\
                 Math.round(\
                         ALICE_CARD_SHADOW_BITMAP_MARGIN_DP\
                                 * parent.getResources().getDisplayMetrics().density);\
         boolean hasBounds = false;\
-        sAliceCardShadowBaseVisibleCount = 0;\
-        sAliceCardShadowFirstVisibleView = null;\
+        int visibleCount = 0;\
+        @Nullable View firstVisibleView = null;\
+        @Nullable Bitmap firstBitmap = null;\
         sAliceCardShadowLayerBounds.setEmpty();\
-        sAliceCardShadowAllCardsPath.reset();\
+        sAliceCardShadowSuffixPath.reset();\
         for (int i = 0; i < parent.getChildCount(); i++) {\
             final @Nullable View child = parent.getChildAt(i);\
             if (child == null\
@@ -1417,34 +1738,65 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                     || child.getHeight() <= 0) {\
                 continue;\
             }\
-            if (!mapCardShadowBoundsToParent(child, marginPx)) continue;\
-            sAliceCardShadowBaseVisibleCount++;\
-            if (sAliceCardShadowFirstVisibleView == null) {\
-                sAliceCardShadowFirstVisibleView = child;\
+            if (firstBitmap == null) {\
+                firstBitmap = getCardShadowBitmap(parent, child);\
+                if (firstBitmap == null) return;\
             }\
-            if (!hasBounds) {\
-                sAliceCardShadowLayerBounds.set(sAliceCardShadowScratchRect);\
-                hasBounds = true;\
-            } else {\
-                sAliceCardShadowLayerBounds.union(sAliceCardShadowScratchRect);\
-            }\
-            appendCardShadowOutline(\
-                    sAliceCardShadowAllCardsPath,\
+            if (!mapCardShadowAlphaBoundsToParent(child)) continue;\
+            final float shadowLeft = sAliceCardShadowScratchRect.left;\
+            final float shadowTop = sAliceCardShadowScratchRect.top;\
+            final float shadowRight = sAliceCardShadowScratchRect.right;\
+            final float shadowBottom = sAliceCardShadowScratchRect.bottom;\
+            if (!appendCardShadowOutline(\
+                    sAliceCardShadowSuffixPath,\
                     parent,\
                     child,\
-                    sAliceCardShadowCardMatrix);\
+                    sAliceCardShadowCardMatrix)) {\
+                continue;\
+            }\
+            visibleCount++;\
+            if (firstVisibleView == null) firstVisibleView = child;\
+            if (!hasBounds) {\
+                sAliceCardShadowLayerBounds.set(\
+                        shadowLeft, shadowTop, shadowRight, shadowBottom);\
+                hasBounds = true;\
+            } else {\
+                sAliceCardShadowLayerBounds.union(\
+                        shadowLeft, shadowTop, shadowRight, shadowBottom);\
+            }\
         }\
-        return hasBounds;\
-    }\
-\
-    private static void drawCardShadowBaseLayer(\
-            Canvas canvas, RecyclerView parent, int marginPx) {\
+        if (!hasBounds || firstVisibleView == null) return;\
+        final @Nullable Bitmap coverageBitmap = sAliceCardShadowCoverageBitmap;\
+        final Bitmap unionBitmap =\
+                coverageBitmap != null ? coverageBitmap : firstBitmap;\
+        final Paint unionPaint =\
+                coverageBitmap != null\
+                        ? sAliceCardShadowCoveragePaint\
+                        : sAliceCardShadowUnionPaint;\
+        if (visibleCount == 1) {\
+            final int outsideSaveCount = canvas.save();\
+            try {\
+                if (!sAliceCardShadowSuffixPath.isEmpty()) {\
+                    canvas.clipOutPath(sAliceCardShadowSuffixPath);\
+                }\
+                setCardToParentMatrix(\
+                        firstVisibleView, sAliceCardShadowCardMatrix);\
+                drawCardShadowBitmap(\
+                        canvas,\
+                        firstBitmap,\
+                        marginPx,\
+                        sAliceCardShadowBitmapPaint);\
+            } finally {\
+                canvas.restoreToCount(outsideSaveCount);\
+            }\
+            return;\
+        }\
         final int outsideSaveCount = canvas.save();\
         try {\
-            if (!sAliceCardShadowAllCardsPath.isEmpty()) {\
-                canvas.clipOutPath(sAliceCardShadowAllCardsPath);\
+            if (!sAliceCardShadowSuffixPath.isEmpty()) {\
+                canvas.clipOutPath(sAliceCardShadowSuffixPath);\
             }\
-            final int saveCount =\
+            final int layerSaveCount =\
                     canvas.saveLayer(\
                             sAliceCardShadowLayerBounds,\
                             sAliceCardShadowCompositePaint);\
@@ -1457,181 +1809,26 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                             || child.getHeight() <= 0) {\
                         continue;\
                     }\
-                    if (!mapCardShadowBoundsToParent(child, marginPx)) {\
-                        continue;\
-                    }\
-                    final @Nullable Bitmap bitmap =\
-                            getCardShadowBitmap(parent, child);\
-                    if (bitmap == null) continue;\
-                    final int cardSaveCount = canvas.save();\
-                    canvas.concat(sAliceCardShadowCardMatrix);\
-                    canvas.translate(-marginPx, -marginPx);\
-                    canvas.scale(\
-                            ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE,\
-                            ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE);\
-                    canvas.drawBitmap(\
-                            bitmap,\
-                            0f,\
-                            0f,\
-                            sAliceCardShadowUnionPaint);\
-                    canvas.restoreToCount(cardSaveCount);\
+                    if (!mapCardShadowAlphaBoundsToParent(child)) continue;\
+                    if (fillCardShadowOutlineRect(parent, child) < 0f) continue;\
+                    drawCardShadowBitmap(\
+                            canvas,\
+                            unionBitmap,\
+                            marginPx,\
+                            unionPaint);\
                 }\
             } finally {\
-                canvas.restoreToCount(saveCount);\
+                canvas.restoreToCount(layerSaveCount);\
             }\
         } finally {\
             canvas.restoreToCount(outsideSaveCount);\
         }\
     }\
 \
-    public static void drawCardShadowBase(\
-            Canvas canvas, RecyclerView parent) {\
-        if (!isStackLayout(parent) || parent.getChildCount() == 0) return;\
-        sAliceCardShadowCacheValidated = false;\
-        if (!buildBaseCardShadowLayerBounds(canvas, parent)) return;\
-        final int marginPx =\
-                Math.round(\
-                        ALICE_CARD_SHADOW_BITMAP_MARGIN_DP\
-                                * parent.getResources().getDisplayMetrics().density);\
-        final @Nullable View firstVisibleView = sAliceCardShadowFirstVisibleView;\
-        sAliceCardShadowFirstVisibleView = null;\
-        if (firstVisibleView == null) return;\
-        final @Nullable Bitmap firstBitmap =\
-                getCardShadowBitmap(parent, firstVisibleView);\
-        if (firstBitmap == null) return;\
-        if (sAliceCardShadowBaseVisibleCount == 1) {\
-            setCardToParentMatrix(\
-                    firstVisibleView, sAliceCardShadowCardMatrix);\
-            final int saveCount = canvas.save();\
-            canvas.concat(sAliceCardShadowCardMatrix);\
-            canvas.translate(-marginPx, -marginPx);\
-            canvas.scale(\
-                    ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE,\
-                    ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE);\
-            canvas.drawBitmap(\
-                    firstBitmap,\
-                    0f,\
-                    0f,\
-                    sAliceCardShadowBitmapPaint);\
-            canvas.restoreToCount(saveCount);\
-            return;\
-        }\
-        drawCardShadowBaseLayer(canvas, parent, marginPx);\
-    }\
-\
-    private static void drawPreviewCardShadows(\
-            Canvas canvas, View preview, View cardView) {\
-        sAliceCardShadowCacheValidated = false;\
-        final @Nullable View cardRoot = findCardRoot(cardView);\
-        if (cardRoot == null\
-                || cardRoot.getWidth() <= 0\
-                || cardRoot.getHeight() <= 0) {\
-            return;\
-        }\
-        final @Nullable Bitmap bitmap =\
-                getCardShadowBitmap(preview, cardRoot);\
-        if (bitmap == null) return;\
-        sAliceCardShadowPreviewToGlobal.reset();\
-        preview.transformMatrixToGlobal(sAliceCardShadowPreviewToGlobal);\
-        sAliceCardShadowGlobalToPreview.reset();\
-        if (!sAliceCardShadowPreviewToGlobal.invert(\
-                sAliceCardShadowGlobalToPreview)) {\
-            return;\
-        }\
-        sAliceCardShadowCardToPreview.reset();\
-        cardRoot.transformMatrixToGlobal(sAliceCardShadowCardToPreview);\
-        sAliceCardShadowCardToPreview.postConcat(sAliceCardShadowGlobalToPreview);\
-        final int marginPx = sAliceCardShadowMarginPx;\
-        sAliceCardShadowScratchRect.set(\
-                -marginPx,\
-                -marginPx,\
-                cardRoot.getWidth() + marginPx,\
-                cardRoot.getHeight() + marginPx);\
-        sAliceCardShadowCardToPreview.mapRect(sAliceCardShadowScratchRect);\
-        if (!sAliceCardShadowScratchRect.intersect(\
-                0f, 0f, preview.getWidth(), preview.getHeight())) {\
-            return;\
-        }\
-        final int saveCount = canvas.save();\
-        canvas.concat(sAliceCardShadowCardToPreview);\
-        canvas.translate(-marginPx, -marginPx);\
-        canvas.scale(\
-                ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE,\
-                ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE);\
-        canvas.drawBitmap(\
-                bitmap,\
-                0f,\
-                0f,\
-                sAliceCardShadowBitmapPaint);\
-        canvas.restoreToCount(saveCount);\
-    }\
-\
-    public static void drawCardShadow(\
-            Canvas canvas,\
-            RecyclerView parent,\
-            View cardRoot,\
-            Path leftCardsPath,\
-            Path currentCardPath) {\
-        if (!shouldDrawCardShadow(cardRoot) || leftCardsPath.isEmpty()) return;\
-        final @Nullable Bitmap bitmap = getCardShadowBitmap(parent, cardRoot);\
-        if (bitmap == null) return;\
-        final float scaleX = cardRoot.getScaleX();\
-        final float scaleY = cardRoot.getScaleY();\
-        final float pivotX = cardRoot.getPivotX();\
-        final float pivotY = cardRoot.getPivotY();\
-        final int marginPx = sAliceCardShadowMarginPx;\
-        final int localLeft = sAliceCardShadowCardLeft;\
-        final int localTop = sAliceCardShadowCardTop;\
-        final float screenLeft =\
-                cardRoot.getLeft()\
-                        + cardRoot.getTranslationX()\
-                        + pivotX\
-                        + (localLeft - pivotX) * scaleX;\
-        final float screenTop =\
-                cardRoot.getTop()\
-                        + cardRoot.getTranslationY()\
-                        + pivotY\
-                        + (localTop - pivotY) * scaleY;\
-        final float bitmapLeft = screenLeft - (marginPx + localLeft) * scaleX;\
-        final float bitmapTop = screenTop - (marginPx + localTop) * scaleY;\
-        final float drawScaleX =\
-                scaleX * ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE;\
-        final float drawScaleY =\
-                scaleY * ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE;\
-        final float bitmapRight = bitmapLeft + bitmap.getWidth() * drawScaleX;\
-        final float bitmapBottom = bitmapTop + bitmap.getHeight() * drawScaleY;\
-        if (!canvas.getClipBounds(sAliceCardShadowScratchClip)\
-                || bitmapRight <= sAliceCardShadowScratchClip.left\
-                || bitmapLeft >= sAliceCardShadowScratchClip.right\
-                || bitmapBottom <= sAliceCardShadowScratchClip.top\
-                || bitmapTop >= sAliceCardShadowScratchClip.bottom) {\
-            return;\
-        }\
-        leftCardsPath.computeBounds(sAliceCardShadowScratchRect, true);\
-        if (bitmapRight <= sAliceCardShadowScratchRect.left\
-                || bitmapLeft >= sAliceCardShadowScratchRect.right\
-                || bitmapBottom <= sAliceCardShadowScratchRect.top\
-                || bitmapTop >= sAliceCardShadowScratchRect.bottom) {\
-            return;\
-        }\
-        final int saveCount = canvas.save();\
-        canvas.clipPath(leftCardsPath);\
-        if (!currentCardPath.isEmpty()) canvas.clipOutPath(currentCardPath);\
-        canvas.translate(bitmapLeft, bitmapTop);\
-        canvas.scale(drawScaleX, drawScaleY);\
-        canvas.drawBitmap(\
-                bitmap,\
-                0f,\
-                0f,\
-                sAliceCardShadowBitmapPaint);\
-        canvas.restoreToCount(saveCount);\
-    }\
-\
     public static void clearCardShadowCache() {\
         sAliceCardShadowBitmap = null;\
+        sAliceCardShadowCoverageBitmap = null;\
         sAliceCardShadowLayoutClass = null;\
-        sAliceCardShadowFirstVisibleView = null;\
-        sAliceCardShadowBaseVisibleCount = 0;\
         sAliceCardShadowRootWidth = 0;\
         sAliceCardShadowRootHeight = 0;\
         sAliceCardShadowCardLeft = 0;\
@@ -1639,16 +1836,38 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
         sAliceCardShadowCardRight = 0;\
         sAliceCardShadowCardBottom = 0;\
         sAliceCardShadowMarginPx = 0;\
+        sAliceCardShadowAlphaLeft = 0f;\
+        sAliceCardShadowAlphaTop = 0f;\
+        sAliceCardShadowAlphaRight = 0f;\
+        sAliceCardShadowAlphaBottom = 0f;\
         sAliceCardShadowDensity = 0f;\
         sAliceCardShadowCornerRadiusPx = 0f;\
         sAliceCardShadowNightMode = false;\
         sAliceCardShadowCacheValidated = false;\
+        sAliceCardShadowLocalPathValid = false;\
+        sAliceCardShadowSuffixPath.reset();\
     }\
     // Alice patch end 0102\
 \
 ' "$path1"
 
 # 进入 Hub 前确保横向阴影层已经建立；预热阶段控制器可能尚未注册。
+sed -i '/^        public void onStart() {$/,/^        }$/ s|^            mIsAnimatingSupplier\.set(true);$|            // Alice patch start 0102\
+            mIsAnimatingSupplier.set(true);\
+            HubAnimationConstants.setAliceHubAnimating(true);\
+            // Alice patch end 0102|' "$path8"
+
+sed -i '/^        public void onEnd(boolean wasForcedToFinish) {$/,/^        }$/ s|^            mIsAnimatingSupplier\.set(false);$|            // Alice patch start 0102\
+            mIsAnimatingSupplier.set(false);\
+            HubAnimationConstants.setAliceHubAnimating(false);\
+            // Alice patch end 0102|' "$path8"
+
+sed -i '/^    public void destroy() {$/a\
+        // Alice patch start 0102\
+        HubAnimationConstants.setAliceHubAnimating(false);\
+        // Alice patch end 0102
+' "$path8"
+
 sed -i '/^            mHubController\.onHubLayoutShow();$/a\
             // Alice patch start 0102\
             HubAnimationConstants.setAliceCardShadowLayerEnabled(true);\

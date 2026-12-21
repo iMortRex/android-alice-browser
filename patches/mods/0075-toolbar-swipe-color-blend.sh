@@ -25,11 +25,6 @@ fi
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/../../alice-patch-transaction.sh"
 
-sed -i '/^import org\.chromium\.base\.CallbackController;$/a\
-// Alice patch start 0075\
-import org.chromium.base.TraceEvent;\
-// Alice patch end 0075' "$path10"
-
 sed -i 's|^            mAliceSearchStatusBarObserver;$|            // Alice patch start 0075\
             ignored -> onAliceThemeColorChanged();\
             // Alice patch end 0075|' "$path10"
@@ -60,13 +55,17 @@ sed -i '/^    private void startAliceHubStatusBarTransition(boolean showingHub) 
 
 sed -i '/^    public void updateStatusBarColor() {$/a\
         // Alice patch start 0075\
-        TraceEvent.begin("AliceSwipe.StatusBar.apply");\
+        if (mAliceThemeColorController.isTransientOverride()\
+                \&\& !mIsOmniboxFocused) {\
+            setStatusBarColor(\
+                    mEdgeToEdgeSystemBarColorHelper,\
+                    mActivity,\
+                    mAliceThemeColorController.getCurrentColor(),\
+                    /* forceLightIconColor= */ false,\
+                    Color.TRANSPARENT);\
+            return;\
+        }\
         // Alice patch end 0075' "$path10"
-
-sed -i '/^    public void updateStatusBarColor() {$/,/^    }$/ s|^    }$|        // Alice patch start 0075\
-        TraceEvent.end("AliceSwipe.StatusBar.apply");\
-        // Alice patch end 0075\
-    }|' "$path10"
 
 # 手势期间显式锁定横滑颜色，避免普通主题色更新覆盖混合色。
 sed -i '/^    protected ColorDrawable mToolbarBackground;$/a\
@@ -88,26 +87,6 @@ sed -i '/^    private void updateModernLocationBarColor(@ColorInt int color) {$/
             return;\
         }\
         // Alice patch end 0075' "$path5"
-
-sed -i '/^        mToolbarBackground.setColor(color);$/i\
-        // Alice patch start 0075\
-        TraceEvent.begin("AliceSwipe.ToolbarPhone.background");\
-        // Alice patch end 0075' "$path5"
-
-sed -i '/^    private void updateToolbarBackground(@ColorInt int color) {$/,/^    }$/ s|^    }$|        // Alice patch start 0075\
-        TraceEvent.end("AliceSwipe.ToolbarPhone.background");\
-        // Alice patch end 0075\
-    }|' "$path5"
-
-sed -i '/^        if (mCurrentLocationBarColor == color) return;$/a\
-        // Alice patch start 0075\
-        TraceEvent.begin("AliceSwipe.ToolbarPhone.locationBar");\
-        // Alice patch end 0075' "$path5"
-
-sed -i '/^    private void updateModernLocationBarColor(@ColorInt int color) {$/,/^    }$/ s|^    }$|        // Alice patch start 0075\
-        TraceEvent.end("AliceSwipe.ToolbarPhone.locationBar");\
-        // Alice patch end 0075\
-    }|' "$path5"
 
 sed -i '/^        setToolbarHairlineColor(color);$/,/^        notifyToolbarColorChanged(color);$/c\
         // Alice patch start 0075\
@@ -258,8 +237,13 @@ sed -i '/^    public void getProgressBarDrawingInfo(DrawingInfo drawingInfoOut) 
 
 sed -i '/^    public void setToolbarColorsForSwipe($/,/^    }$/ s|^        setBackgroundColor(toolbarColor);$|        // Alice patch start 0075\
         mAliceSwipeToolbarColor = toolbarColor;\
-        // Alice patch end 0075\
-        setBackgroundColor(toolbarColor);|' "$path6"
+        Drawable aliceToolbarBackground = getBackground();\
+        if (aliceToolbarBackground instanceof ColorDrawable colorDrawable) {\
+            colorDrawable.setColor(toolbarColor);\
+        } else {\
+            setBackgroundColor(toolbarColor);\
+        }\
+        // Alice patch end 0075|' "$path6"
 
 sed -i 's|^        getToolbarResourceAdapter().invalidate(/\* dirtyRect= \*/ null);$|        // Alice patch start 0075\
         if (!mAliceSwipeColorLocked) {\
@@ -452,7 +436,6 @@ sed -i '/^    public int getToolbarBackgroundColor() {$/i\
             return;\
         }\
         float clampedProgress = Math.max(0f, Math.min(1f, progress));\
-        updateAliceSwipeContentTextViewPadding(targetTextView, urlBarView);\
         if (clampedProgress == mAliceSwipeContentProgress) return;\
         mAliceSwipeContentProgress = clampedProgress;\
         urlBarView.setAlpha(1f - clampedProgress);\
@@ -682,11 +665,6 @@ sed -i '/^                                || mLayerVisibility != LayerVisibility
                                 // Alice patch end 0075' "$path4"
 
 # 补充颜色混合和主题色计算 import。
-sed -i '/^import org\.chromium\.base\.MathUtils;$/a\
-// Alice patch start 0075\
-import org.chromium.base.TraceEvent;\
-// Alice patch end 0075' "$path1"
-
 sed -i '/^import android\.view\.ViewGroup;$/a\
 // Alice patch start 0075\
 import androidx.annotation.ColorInt;\
@@ -751,6 +729,18 @@ sed -i '/^    private final @Nullable View mControlView;$/a\
     private int mAliceLastSwipeToolbarColor;\
     private int mAliceLastSwipeLocationBarColor;\
     private int mAliceLastSwipeToolbarButtonColor;\
+    private int mAlicePendingStatusBarColor;\
+    private boolean mAliceStatusBarUpdateScheduled;\
+    private final Runnable mAliceStatusBarUpdateRunnable =\
+            this::flushAliceSwipeStatusBarColor;\
+    private long mAliceLastStatusBarUpdateMs;\
+    private long mAliceLastThemeUiUpdateMs;\
+    private ColorUtils.@Nullable OklabColor mAliceSwipeStartToolbarOklab;\
+    private ColorUtils.@Nullable OklabColor mAliceSwipeEndToolbarOklab;\
+    private ColorUtils.@Nullable OklabColor mAliceSwipeStartLocationBarOklab;\
+    private ColorUtils.@Nullable OklabColor mAliceSwipeEndLocationBarOklab;\
+    private ColorUtils.@Nullable OklabColor mAliceSwipeStartToolbarButtonOklab;\
+    private ColorUtils.@Nullable OklabColor mAliceSwipeEndToolbarButtonOklab;\
     // Alice patch end 0075' "$path1"
 
 # 保存横滑颜色更新所需的容器和主题色提供者。
@@ -825,6 +815,18 @@ sed -i '/^        List<Integer> visibleTabs = new ArrayList<>();$/i\
                             aliceFromTab, mAliceSwipeStartToolbarColor);\
             mAliceSwipeEndToolbarButtonColor =\
                     getAliceSwipeToolbarButtonColor(aliceToTab, mAliceSwipeEndToolbarColor);\
+            mAliceSwipeStartToolbarOklab =\
+                    createAliceOklabColor(mAliceSwipeStartToolbarColor);\
+            mAliceSwipeEndToolbarOklab =\
+                    createAliceOklabColor(mAliceSwipeEndToolbarColor);\
+            mAliceSwipeStartLocationBarOklab =\
+                    createAliceOklabColor(mAliceSwipeStartLocationBarColor);\
+            mAliceSwipeEndLocationBarOklab =\
+                    createAliceOklabColor(mAliceSwipeEndLocationBarColor);\
+            mAliceSwipeStartToolbarButtonOklab =\
+                    createAliceOklabColor(mAliceSwipeStartToolbarButtonColor);\
+            mAliceSwipeEndToolbarButtonOklab =\
+                    createAliceOklabColor(mAliceSwipeEndToolbarButtonColor);\
             mAliceSwipeColorInitialized = false;\
             if (mControlContainer != null\
                     \&\& aliceToTab != null\
@@ -856,7 +858,9 @@ sed -i '/^    public void swipeUpdated(long time, float x, float y, float dx, fl
                 || ((ColorDrawable) aliceNavigationBar.getBackground()).getColor() != color)) {\
             aliceNavigationBar.setBackgroundColor(color);\
         }\
-        if (aliceNavigationBar != null) {\
+        if (aliceNavigationBar != null\
+                \&\& (aliceNavigationBar.getAlpha() != 1f\
+                        || aliceNavigationBar.getVisibility() != View.VISIBLE)) {\
             aliceNavigationBar.setAlpha(1f);\
             aliceNavigationBar.setVisibility(View.VISIBLE);\
         }\
@@ -880,9 +884,53 @@ sed -i '/^    public void swipeUpdated(long time, float x, float y, float dx, fl
     }\
 \
     private void clearAliceStatusBarOverride() {\
+        cancelAliceSwipeStatusBarColorUpdate();\
+        mAliceLastStatusBarUpdateMs = 0L;\
+        mAliceLastThemeUiUpdateMs = 0L;\
         if (mAliceStatusBarController != null \&\& mAliceStatusBarOverrideToken != 0) {\
             mAliceStatusBarController.clearOverride(mAliceStatusBarOverrideToken);\
             mAliceStatusBarOverrideToken = 0;\
+        }\
+    }\
+\
+    private void cancelAliceSwipeStatusBarColorUpdate() {\
+        if (!mAliceStatusBarUpdateScheduled || mControlContainer == null) return;\
+        mControlContainer.getView().removeCallbacks(mAliceStatusBarUpdateRunnable);\
+        mAliceStatusBarUpdateScheduled = false;\
+    }\
+\
+    private void applyAliceSwipeStatusBarColor(@ColorInt int color) {\
+        @Nullable Activity activity = mAliceSwipeActivity;\
+        if (activity == null) return;\
+        if (mAliceStatusBarController == null) {\
+            mAliceStatusBarController =\
+                    StatusBarColorController.AliceStatusBarColorTransitionController\
+                            .forActivity(activity);\
+        }\
+        mAliceStatusBarOverrideToken = mAliceStatusBarController.animateTo(color, 0L);\
+        mAliceLastStatusBarUpdateMs = android.os.SystemClock.uptimeMillis();\
+    }\
+\
+    private void flushAliceSwipeStatusBarColor() {\
+        mAliceStatusBarUpdateScheduled = false;\
+        if (!mAliceSwipeThemeEnabled) return;\
+        applyAliceSwipeStatusBarColor(mAlicePendingStatusBarColor);\
+    }\
+\
+    private void updateAliceSwipeStatusBarColor(@ColorInt int color, boolean force) {\
+        mAlicePendingStatusBarColor = color;\
+        long now = android.os.SystemClock.uptimeMillis();\
+        long elapsed = now - mAliceLastStatusBarUpdateMs;\
+        if (force || mAliceLastStatusBarUpdateMs == 0L || elapsed >= 32L) {\
+            cancelAliceSwipeStatusBarColorUpdate();\
+            applyAliceSwipeStatusBarColor(color);\
+            return;\
+        }\
+        if (!mAliceStatusBarUpdateScheduled \&\& mControlContainer != null) {\
+            mAliceStatusBarUpdateScheduled = true;\
+            mControlContainer\
+                    .getView()\
+                    .postOnAnimationDelayed(mAliceStatusBarUpdateRunnable, 16L);\
         }\
     }\
 \
@@ -899,34 +947,60 @@ sed -i '/^    public void swipeUpdated(long time, float x, float y, float dx, fl
                 .getDefaultColor();\
     }\
 \
+    private static ColorUtils.@Nullable OklabColor createAliceOklabColor(\
+            @ColorInt int color) {\
+        return android.graphics.Color.alpha(color) == 255\
+                ? ColorUtils.createOklabColor(color)\
+                : null;\
+    }\
+\
+    private @ColorInt int blendAliceSwipeColor(\
+            @ColorInt int startColor,\
+            ColorUtils.@Nullable OklabColor startOklab,\
+            @ColorInt int endColor,\
+            ColorUtils.@Nullable OklabColor endOklab,\
+            float progress) {\
+        if (startColor == endColor) return startColor;\
+        if (startOklab != null \&\& endOklab != null) {\
+            return ColorUtils.blendOklabColors(startOklab, endOklab, progress);\
+        }\
+        return ColorUtils.blendColorsOklab(startColor, endColor, progress);\
+    }\
+\
     private void updateAliceToolbarThemeColor(float progress) {\
         if (!mAliceSwipeThemeEnabled || mControlContainer == null) return;\
-        TraceEvent.begin("AliceSwipe.UpdateThemeColor");\
-        TraceEvent.begin("AliceSwipe.BlendColors");\
         float clampedProgress = MathUtils.clamp(progress, 0f, 1f);\
         mControlContainer.setToolbarSwipeContentProgress(clampedProgress);\
+        boolean aliceForceUiUpdate =\
+                clampedProgress <= 0f || clampedProgress >= 1f;\
+        long aliceNow = android.os.SystemClock.uptimeMillis();\
+        if (!aliceForceUiUpdate\
+                \&\& mAliceLastThemeUiUpdateMs != 0L\
+                \&\& aliceNow - mAliceLastThemeUiUpdateMs < 32L) {\
+            return;\
+        }\
+        mAliceLastThemeUiUpdateMs = aliceNow;\
         int toolbarColor =\
-                mAliceSwipeStartToolbarColor == mAliceSwipeEndToolbarColor\
-                        ? mAliceSwipeStartToolbarColor\
-                        : ColorUtils.blendColorsOklab(\
-                                mAliceSwipeStartToolbarColor,\
-                                mAliceSwipeEndToolbarColor,\
-                                clampedProgress);\
+                blendAliceSwipeColor(\
+                        mAliceSwipeStartToolbarColor,\
+                        mAliceSwipeStartToolbarOklab,\
+                        mAliceSwipeEndToolbarColor,\
+                        mAliceSwipeEndToolbarOklab,\
+                        clampedProgress);\
         int locationBarColor =\
-                mAliceSwipeStartLocationBarColor == mAliceSwipeEndLocationBarColor\
-                        ? mAliceSwipeStartLocationBarColor\
-                        : ColorUtils.blendColorsOklab(\
-                                mAliceSwipeStartLocationBarColor,\
-                                mAliceSwipeEndLocationBarColor,\
-                                clampedProgress);\
+                blendAliceSwipeColor(\
+                        mAliceSwipeStartLocationBarColor,\
+                        mAliceSwipeStartLocationBarOklab,\
+                        mAliceSwipeEndLocationBarColor,\
+                        mAliceSwipeEndLocationBarOklab,\
+                        clampedProgress);\
         int toolbarButtonColor =\
-                mAliceSwipeStartToolbarButtonColor == mAliceSwipeEndToolbarButtonColor\
-                        ? mAliceSwipeStartToolbarButtonColor\
-                        : ColorUtils.blendColorsOklab(\
-                                mAliceSwipeStartToolbarButtonColor,\
-                                mAliceSwipeEndToolbarButtonColor,\
-                                clampedProgress);\
-        TraceEvent.end("AliceSwipe.BlendColors");\
+                blendAliceSwipeColor(\
+                        mAliceSwipeStartToolbarButtonColor,\
+                        mAliceSwipeStartToolbarButtonOklab,\
+                        mAliceSwipeEndToolbarButtonColor,\
+                        mAliceSwipeEndToolbarButtonOklab,\
+                        clampedProgress);\
         boolean aliceToolbarColorChanged =\
                 !mAliceSwipeColorInitialized\
                         || toolbarColor != mAliceLastSwipeToolbarColor\
@@ -939,21 +1013,9 @@ sed -i '/^    public void swipeUpdated(long time, float x, float y, float dx, fl
             mAliceLastSwipeToolbarColor = toolbarColor;\
             mAliceLastSwipeLocationBarColor = locationBarColor;\
             mAliceLastSwipeToolbarButtonColor = toolbarButtonColor;\
-            TraceEvent.begin("AliceSwipe.UpdateToolbar");\
             mControlContainer.setToolbarColorsForSwipe(toolbarColor, locationBarColor);\
-            TraceEvent.end("AliceSwipe.UpdateToolbar");\
-            TraceEvent.begin("AliceSwipe.UpdateStatusBar");\
-            @Nullable Activity activity = mAliceSwipeActivity;\
-            if (activity != null) {\
-                if (mAliceStatusBarController == null) {\
-                    mAliceStatusBarController =\
-                            StatusBarColorController.AliceStatusBarColorTransitionController\
-                                    .forActivity(activity);\
-                }\
-                mAliceStatusBarOverrideToken =\
-                        mAliceStatusBarController.animateTo(toolbarColor, 0L);\
-            }\
-            TraceEvent.end("AliceSwipe.UpdateStatusBar");\
+            updateAliceSwipeStatusBarColor(\
+                    toolbarColor, clampedProgress <= 0f || clampedProgress >= 1f);\
         } else if (aliceToolbarButtonColorChanged) {\
             mAliceLastSwipeToolbarButtonColor = toolbarButtonColor;\
         }\
@@ -961,52 +1023,27 @@ sed -i '/^    public void swipeUpdated(long time, float x, float y, float dx, fl
             mControlContainer.setToolbarButtonColorForSwipe(toolbarButtonColor);\
         }\
         if (aliceToolbarColorChanged) {\
-            TraceEvent.begin("AliceSwipe.UpdateNavigationBar");\
             updateAliceNavigationBarBackground(toolbarColor);\
-            TraceEvent.end("AliceSwipe.UpdateNavigationBar");\
         }\
-        TraceEvent.end("AliceSwipe.UpdateThemeColor");\
     }\
     // Alice patch end 0075\
 \
 ' "$path1"
 
-# 横滑状态栏每帧只更新系统栏，最近任务卡片等待手势结束后的最终颜色。
-sed -i '/^        if (!newColors.equals(sTaskDescriptionColors.get(activity))) {$/i\
+# 横滑状态栏只更新系统栏，跳过最近任务卡片元数据构造。
+sed -i '/^        @ColorInt int opaqueColor = ColorUtils\.getOpaqueColor(color);$/i\
         // Alice patch start 0075\
-        boolean aliceTransientStatusBarColor =\
-                AliceStatusBarColorTransitionController.forActivity(activity)\
-                        .isTransientOverride();\
+        if (AliceStatusBarColorTransitionController.forActivity(activity)\
+                .isTransientOverride()) {\
+            return;\
+        }\
         // Alice patch end 0075' "$path10"
-
-sed -i 's|^        if (!newColors.equals(sTaskDescriptionColors.get(activity))) {$|        // Alice patch start 0075\
-        if (!aliceTransientStatusBarColor\
-                \&\& !newColors.equals(sTaskDescriptionColors.get(activity))) {\
-        // Alice patch end 0075|' "$path10"
 
 # 只在每帧布局更新时混合颜色，避免触摸回调和动画回调在同一帧重复刷新。
 sed -i '/^        mOffset = smoothInput(mOffset, mOffsetTarget);$/a\
         // Alice patch start 0075\
         updateAliceToolbarThemeColor(Math.abs(mOffset) / getWidth());\
         // Alice patch end 0075' "$path1"
-
-sed -i '/^    protected void updateLayout(long time, long dt) {$/a\
-        // Alice patch start 0075\
-        TraceEvent.begin("AliceSwipe.UpdateLayout");\
-        // Alice patch end 0075' "$path1"
-
-sed -i '/^        if (mFromTab == null) return;$/c\
-        // Alice patch start 0075\
-        if (mFromTab == null) {\
-            TraceEvent.end("AliceSwipe.UpdateLayout");\
-            return;\
-        }\
-        // Alice patch end 0075' "$path1"
-
-sed -i '/^    protected void updateLayout(long time, long dt) {$/,/^    }$/ s|^    }$|        // Alice patch start 0075\
-        TraceEvent.end("AliceSwipe.UpdateLayout");\
-        // Alice patch end 0075\
-    }|' "$path1"
 
 # 开始回弹前重新应用当前拖动进度颜色，避免松手时短暂显示当前标签页原色。
 sed -i '/^    private void doTabSwitchAnimation(float start, float end, long duration) {$/,/^        forceAnimationToFinish();$/ s|^        forceAnimationToFinish();$|        forceAnimationToFinish();\

@@ -219,14 +219,15 @@ sed -i '/^        mTabListFaviconProvider\.destroy();$/i\
         }\
         // Alice patch end 0048' "$path1"
 
-# 切换等待中的 Tab 时重置几何稳定帧状态。
+# 切换等待中的 Tab 时重置几何稳定帧状态；已布局过的横向牌堆只需再确认一帧。
 sed -i '/^        mAwaitingModel = mModelList.get(index)\.model;$/a\
         // Alice patch start 0048\
         mAliceAwaitingGeometryRect.setEmpty();\
-        mAliceAwaitingGeometryStableFrames = 0;\
+        mAliceAwaitingGeometryStableFrames =\
+                isAliceTabListGeometryReusable() ? 2 : 0;\
         // Alice patch end 0048' "$path1"
 
-# 卡片几何连续 3 帧不变后再继续动画，避免使用布局中间态。
+# 新布局连续 3 帧不变后再继续动画；复用的横向牌堆跳过其余稳定等待。
 sed -i '/^            assert assumeNonNull(holder\.model) == mAwaitingModel;$/i\
             // Alice patch start 0048\
             Rect aliceGeometryRect = mRecyclerView.getRectOfTabThumbnail(index);\
@@ -236,7 +237,8 @@ sed -i '/^            assert assumeNonNull(holder\.model) == mAwaitingModel;$/i\
             }\
             if (!aliceGeometryRect.equals(mAliceAwaitingGeometryRect)) {\
                 mAliceAwaitingGeometryRect.set(aliceGeometryRect);\
-                mAliceAwaitingGeometryStableFrames = 1;\
+                mAliceAwaitingGeometryStableFrames =\
+                        Math.max(1, mAliceAwaitingGeometryStableFrames);\
                 mRecyclerView.postOnAnimation(this::checkAwaitingLayout);\
                 return;\
             }\
