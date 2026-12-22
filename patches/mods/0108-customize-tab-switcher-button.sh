@@ -26,5 +26,5 @@ sed -i '/^        mTextPaint\.setTypeface(Typeface\.create("google-sans-medium",
 # 半档补偿宽度随字号缩放，落在 700 与 900 之间。
 sed -i '/^        mTextPaint\.setTextSize(textSizePx);$/a\
         // Alice patch start 0108\
-        mTextPaint.setStrokeWidth(textSizePx * 0.04f);\
+        mTextPaint.setStrokeWidth(textSizePx * 0.045f);\
         // Alice patch end 0108' "$path1"
