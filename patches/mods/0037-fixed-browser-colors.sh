@@ -44,7 +44,7 @@ path17="components/messages/android/internal/java/res/drawable/message_bg_tinted
 # 低内存设备会覆盖消息气泡背景，需沿用同一 highest 背景
 path18="components/messages/android/internal/java/src/org/chromium/components/messages/MessageBannerView.java"
 
-# 开关共享样式
+# 复选框和开关共享样式
 path19="components/browser_ui/styles/android/java/res/values/styles.xml"
 
 # 搜索页搜索框和建议列表
@@ -85,8 +85,9 @@ path32="chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/t
 # 标签管理页网格卡片背景
 path33="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabGridViewBinder.java"
 
-# 下载位置对话框中的“不再显示”复选框
+# 下载位置和关闭窗口对话框的复选框
 path34="chrome/browser/download/android/java/res/layout/download_location_dialog.xml"
+path35="chrome/browser/ui/android/multiwindow/java/res/layout/close_confirmation_dialog.xml"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0037' "$path1"; then
@@ -352,7 +353,16 @@ sed -i '/^        int radius = getResources()\.getDimensionPixelOffset(R\.dimen\
         mMessageBanner.setBackground(aliceMessageSurface);\
         // Alice patch end 0037' "$path18"
 
-# 19) 开关轨道使用固定 high 色；滑块和按压状态统一使用 onPrimary。
+# 19) 复选框始终使用空心描边，勾选时单独叠加主文本色的勾。
+sed -i '/^    <style name="Widget\.BrowserUI\.CheckBox" parent="Widget\.Material3\.CompoundButton\.CheckBox">$/a\
+        <!-- Alice patch start 0037 -->\
+        <item name="android:background">@android:color/transparent</item>\
+        <item name="android:button">@drawable/mtrl_ic_checkbox_unchecked</item>\
+        <item name="buttonIcon">@drawable/mtrl_checkbox_button_icon</item>\
+        <item name="buttonIconTint">@color/alice_fixed_browser_text</item>\
+        <!-- Alice patch end 0037 -->' "$path19"
+
+# 开关轨道使用固定 high 色；滑块和按压状态统一使用 onPrimary。
 sed -i '/^    <style name="Widget\.BrowserUI\.Switch" parent="Widget\.Material3\.CompoundButton\.MaterialSwitch">$/,/^    <\/style>$/c\
     <!-- Alice patch start 0037 -->\
     <style name="Widget.BrowserUI.Switch" parent="Widget.Material3.CompoundButton.MaterialSwitch">\
@@ -733,20 +743,30 @@ sed -i '/^        final @ColorInt int backgroundColor =$/,/^                    
         }\
         // Alice patch end 0037' "$path33"
 
-# 34) 下载位置对话框中的“不再显示”复选框勾选图标使用固定主文本色。
+# 34) 下载位置弹窗使用公共复选框图形，保留原有文字样式和间距。
 sed -i '/^        <CheckBox$/,/^            style="@style\/DefaultCheckboxStyle"\/>$/c\
         <!-- Alice patch start 0037 -->\
-        <CheckBox\
-            android:id="@+id\/show_again_checkbox"\
+        <com.google.android.material.checkbox.MaterialCheckBox\
+            android:id="@+id/show_again_checkbox"\
             android:layout_width="match_parent"\
             android:layout_height="wrap_content"\
-            android:layout_marginTop="@dimen\/download_dialog_checkbox_margin_top"\
-            android:layout_marginStart="@dimen\/download_dialog_checkbox_margin_start"\
-            android:text="@string\/download_location_dialog_checkbox"\
-            android:background="@android:color\/transparent"\
-            android:button="@drawable\/mtrl_ic_checkbox_unchecked"\
-            app:buttonIcon="@drawable\/mtrl_checkbox_button_icon"\
-            app:buttonIconTint="@color\/alice_fixed_browser_text"\
-            style="@style\/DefaultCheckboxStyle"\/>\
+            android:layout_marginTop="@dimen/download_dialog_checkbox_margin_top"\
+            android:layout_marginStart="@dimen/download_dialog_checkbox_margin_start"\
+            android:text="@string/download_location_dialog_checkbox"\
+            style="@style/DefaultCheckboxStyle"/>\
         <!-- Alice patch end 0037 -->' "$path34"
 
+# 35) 关闭窗口弹窗显式使用公共样式，避免独立 Dialog 主题替换复选框图形。
+sed -i '/^        <CheckBox$/,/^            android:textAppearance="@style\/TextAppearance\.TextLarge\.Secondary" \/>$/c\
+        <!-- Alice patch start 0037 -->\
+        <com.google.android.material.checkbox.MaterialCheckBox\
+            android:id="@+id/no_more_check"\
+            style="@style/Widget.BrowserUI.CheckBox"\
+            android:layout_width="wrap_content"\
+            android:layout_height="wrap_content"\
+            android:layout_marginStart="@dimen/dialog_padding_sides"\
+            android:layout_marginBottom="12dp"\
+            android:contentDescription="@string/dont_ask_again"\
+            android:text="@string/dont_ask_again"\
+            android:textAppearance="@style/TextAppearance.TextLarge.Secondary" />\
+        <!-- Alice patch end 0037 -->' "$path35"
