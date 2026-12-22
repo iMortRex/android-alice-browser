@@ -1352,6 +1352,18 @@ public final class AliceTabStackHelper {
         return true;
     }
 
+    public static void resetAfterHiding(RecyclerView recyclerView) {
+        if (recyclerView.getLayoutManager() instanceof AliceStackLayoutManager stack) {
+            stack.resetAfterHiding();
+        }
+    }
+
+    public static boolean isStackEntering(View card) {
+        return card.getParent() instanceof RecyclerView recyclerView
+                && recyclerView.getLayoutManager() instanceof AliceStackLayoutManager stack
+                && stack.mEnterFocusPosition != RecyclerView.NO_POSITION;
+    }
+
     /** 重新进入 Hub 时强制把当前标签所在的最后一张卡重置到中心。 */
     public static boolean resetToLastCard(@Nullable RecyclerView recyclerView) {
         if (recyclerView == null) return false;
@@ -1573,6 +1585,7 @@ public final class AliceTabStackHelper {
         private boolean mSwipeItemAnimatorRestorePending;
         private RecyclerView.@Nullable ItemAnimator mReorderSavedItemAnimator;
         private final Runnable mSnapRunnable = this::performSnap;
+        private final Runnable mSnapAfterRemoval = this::snapToNearestCard;
         private final Runnable mTapResetRunnable = this::resetTapAnimationIfNotEntering;
         private final Runnable mSwipeClearRunnable =
                 () -> {
@@ -1621,7 +1634,7 @@ public final class AliceTabStackHelper {
             mPendingScroll = false;
             mPendingPosition = RecyclerView.NO_POSITION;
             mRecyclerView.requestLayout();
-            mRecyclerView.post(this::snapToNearestCard);
+            mRecyclerView.post(mSnapAfterRemoval);
         }
 
         @Override
@@ -3444,7 +3457,7 @@ public final class AliceTabStackHelper {
             if (itemCount == 0) return;
             final boolean hasRelativeOffset = mSwipeUndoOffsetValid;
             final float relativeOffset = mSwipeUndoRelativeOffset;
-            resetSwipeStateForUndo();
+            resetSwipeState();
             cancelSwipeUndoAnimation();
             final float restoreProgress =
                     hasRelativeOffset ? position - relativeOffset : position;
@@ -3494,8 +3507,22 @@ public final class AliceTabStackHelper {
             animator.start();
         }
 
-        private void resetSwipeStateForUndo() {
+        void resetAfterHiding() {
+            // 先执行已提交的关闭回调，再清理补位，避免丢失关闭操作。
+            cancelSwipeFillAnimations();
+            cancelSwipeUndoAnimation();
+            cancelEdgeMotion();
+            cancelEdgeBounce();
+            resetSwipeState();
+            if (mTapFocusPosition != RecyclerView.NO_POSITION) {
+                cancelHubTapAnimation(/* requestLayout= */ false);
+            }
+        }
+
+        private void resetSwipeState() {
+            mRecyclerView.removeCallbacks(mSnapAfterRemoval);
             mRecyclerView.removeCallbacks(mSnapRunnable);
+            mSnapPending = false;
             mRecyclerView.removeCallbacks(mSwipeClearRunnable);
             ValueAnimator fillAnimator = mSwipeFillAnimator;
             mSwipeFillAnimator = null;
@@ -3549,14 +3576,8 @@ public final class AliceTabStackHelper {
             mEdgeDragOverscrollAllowed = false;
             mPredictiveSnapRequested = false;
             cancelSwipeFillAnimations();
-            mSwipeFillFrozen = false;
-            mSwipeReplacementActive = false;
-            mSwipeVirtualTargetActive = false;
-            mDismissingPosition = RecyclerView.NO_POSITION;
-            mSwipeCommitted = false;
-            mSwipePushAnchor = RecyclerView.NO_POSITION;
-            mSwipePushProgress = 0f;
-            mSwipePushActive = false;
+            // 延迟到本次布局的删除通知不能再清掉当前标签的居中请求。
+            resetSwipeState();
             // 上一次卡片的延迟 reset 不能取消新一轮进入动画。
             mRecyclerView.removeCallbacks(mTapResetRunnable);
             if (mTapFocusPosition != RecyclerView.NO_POSITION
@@ -3565,6 +3586,9 @@ public final class AliceTabStackHelper {
                     || mEnterAnimationPreDrawRegistered) {
                 cancelHubTapAnimation(/* requestLayout= */ false);
             }
+            // 复用的列表可能还在播放上一次删除引起的移动，先结束再判断是否居中。
+            RecyclerView.ItemAnimator itemAnimator = mRecyclerView.getItemAnimator();
+            if (itemAnimator != null && itemAnimator.isRunning()) itemAnimator.endAnimations();
             final @Nullable View targetView = findViewByPosition(targetPosition);
             final boolean alreadySettled =
                     !hadTransientMotion
@@ -5588,6 +5612,15 @@ sed -i '/^    public boolean animateAdd(ViewHolder holder) {$/,/^    }$/ s|^    
         }\
         // Alice patch end 0036|' "$path30"
 
+# 入场布局已将当前卡放到中心，不能再从删除前的旧坐标平移回来。
+sed -i '/^    public boolean animateMove(ViewHolder holder, int fromX, int fromY, int toX, int toY) {$/,/^    }$/ s|^        endAnimation(holder);$|        endAnimation(holder);\
+        // Alice patch start 0036\
+        if (AliceTabStackHelper.isStackEntering(view)) {\
+            dispatchMoveFinished(holder);\
+            return false;\
+        }\
+        // Alice patch end 0036|' "$path30"
+
 sed -i '/^        mObserverManager.addTabGroupObserver(tabModel);$/a\
         // Alice patch start 0036\
         mAliceDetachedTabObservers.clear();\
@@ -6690,6 +6723,12 @@ sed -i '/^    void prepareHiding() {$/,/^    }$/ s|^        mMediator\.prepareHi
         }\
         // Alice patch end 0036\
         mMediator.prepareHiding();|' "$path1"
+
+sed -i '/^    void postHiding() {$/a\
+        // Alice patch start 0036\
+        AliceTabStackHelper.resetAfterHiding(mRecyclerView);\
+        // Alice patch end 0036\
+' "$path1"
 
 # ---------- 12) TabListCoordinator：尺寸还没算出来时不要用 null 通知/取缩略图尺寸 ----------
 sed -i '/^    public void addTabListItemSizeChangedObserver(TabListItemSizeChangedObserver observer) {$/,/^    }$/ s|^        Size size = mMediator.getDefaultGridCardSize();$|&\n        // Alice patch start 0036\n        // 只有横向样式允许尺寸尚未布局完成。\n        if (AliceTabStackHelper.isStackLayout(mRecyclerView) \&\& size == null) return;\n        // Alice patch end 0036|' "$path1"

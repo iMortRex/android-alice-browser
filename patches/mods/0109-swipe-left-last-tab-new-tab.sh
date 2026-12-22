@@ -1,5 +1,5 @@
 #!/bin/bash
-# 在最后一个标签页向左滑动工具栏时新建标签页，并在设置页提供默认开启的开关。
+# 在最后一个标签页向左滑动工具栏时新建标签页，并在设置页提供默认关闭的开关。
 
 set -e
 
@@ -38,7 +38,7 @@ sed -i '/^        prepareSwipeTabAnimation(direction, fromIndex, toIndex);$/i\
         // 当前已是最后一个标签页时，记录继续向列表末尾滑动的手势。\
         if (toIndex >= model.getCount()\
                 \&\& org.chromium.base.ContextUtils.getAppSharedPreferences()\
-                        .getBoolean("alice_swipe_last_tab_new_tab", true)) {\
+                        .getBoolean("alice_swipe_last_tab_new_tab", false)) {\
             mAliceLastTabSwipeCreateNewTab = true;\
         }\
         // Alice patch end 0109\
@@ -154,7 +154,7 @@ sed -i '/^    private static boolean isTabGroupSyncAutoOpenConfigurable(Profile 
         }\
         switchPref.setChecked(\
                 org.chromium.base.ContextUtils.getAppSharedPreferences()\
-                        .getBoolean(ALICE_SWIPE_LAST_TAB_NEW_TAB, true));\
+                        .getBoolean(ALICE_SWIPE_LAST_TAB_NEW_TAB, false));\
         switchPref.setOnPreferenceChangeListener(\
                 (preference, newValue) -> {\
                     org.chromium.base.ContextUtils.getAppSharedPreferences()\
