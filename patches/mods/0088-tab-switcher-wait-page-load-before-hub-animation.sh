@@ -63,11 +63,10 @@ sed -i '/^                if (!mVisibleTab\.isClosing()$/,/^                }$/c
                 // Alice patch end 0088
 ' "$path4"
 
-# 横向 Hub 与默认网格共用同一次新截图请求；只有系统抓取失败时才使用其既有回退。
+# 横向 Hub 每轮进入都强制发起新截图；卡片刷新只合并本轮仍在进行的捕获，不复用上一轮旧时间戳。
 sed -i '/^    private final boolean mSnapshotsEnabled;$/i\
     // Alice patch start 0088\
     private final Map<Integer, Long> mAliceFreshThumbnailTimes = new HashMap<>();\
-    private static final long ALICE_HUB_FRESH_THUMBNAIL_MAX_AGE_MS = 3000L;\
     // Alice patch end 0088
 ' "$path3"
 
@@ -75,7 +74,9 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
     // Alice patch start 0088\
     public boolean hasFreshAliceThumbnail(int tabId, long maxAgeMs) {\
         final @Nullable Long capturedAt = mAliceFreshThumbnailTimes.get(tabId);\
-        return capturedAt != null\
+        return !mAliceCaptureWaiters.containsKey(tabId)\
+                \&\& !mAliceCompositingTabIds.contains(tabId)\
+                \&\& capturedAt != null\
                 && SystemClock.elapsedRealtime() - capturedAt <= maxAgeMs;\
     }\
 \
@@ -86,17 +87,7 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
             return;\
         }\
         int tabId = tab.getId();\
-        if (!mAliceCaptureWaiters.containsKey(tabId)\
-                \&\& hasFreshAliceThumbnail(tabId, ALICE_HUB_FRESH_THUMBNAIL_MAX_AGE_MS)) {\
-            @Nullable Bitmap cached = mAliceCompositedThumbnails.get(tabId);\
-            if (cached != null\
-                    \&\& !cached.isRecycled()\
-                    \&\& (!shouldCaptureAliceToolbar()\
-                            || isAliceToolbarComposited(cached))) {\
-                callback.onResult(cached);\
-                return;\
-            }\
-        }\
+        mAliceFreshThumbnailTimes.remove(tabId);\
         captureAliceTabThumbnailForHub(tab, callback);\
     }\
 \
