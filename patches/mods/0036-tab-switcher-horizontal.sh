@@ -330,10 +330,6 @@ public final class AliceTabStackHelper {
             new WeakHashMap<>();
     private static final WeakHashMap<RecyclerView, int[]> sPreviousHorizontalPaddings =
             new WeakHashMap<>();
-    private static final WeakHashMap<RecyclerView, RecyclerView.OnScrollListener> sSnapListeners =
-            new WeakHashMap<>();
-    private static final WeakHashMap<RecyclerView, RecyclerView.OnItemTouchListener>
-            sInteractionListeners = new WeakHashMap<>();
     private static final WeakHashMap<View, Boolean> sStackCards = new WeakHashMap<>();
     private AliceTabStackHelper() {}
 
@@ -1010,7 +1006,7 @@ public final class AliceTabStackHelper {
                         }
                     }
                 };
-        sSnapListeners.put(recyclerView, snapListener);
+        layoutManager.mSnapListener = snapListener;
         recyclerView.addOnScrollListener(snapListener);
         RecyclerView.OnItemTouchListener interactionListener =
                 new RecyclerView.OnItemTouchListener() {
@@ -1040,7 +1036,7 @@ public final class AliceTabStackHelper {
                     @Override
                     public void onRequestDisallowInterceptTouchEvent(boolean disallowIntercept) {}
                 };
-        sInteractionListeners.put(recyclerView, interactionListener);
+        layoutManager.mInteractionListener = interactionListener;
         recyclerView.addOnItemTouchListener(interactionListener);
         recyclerView.requestLayout();
     }
@@ -1407,19 +1403,9 @@ public final class AliceTabStackHelper {
                     previousHorizontalPadding[1],
                     recyclerView.getPaddingBottom());
         }
-        RecyclerView.OnScrollListener snapListener = sSnapListeners.remove(recyclerView);
-        if (snapListener != null) {
-            recyclerView.removeOnScrollListener(snapListener);
-        }
-        RecyclerView.OnItemTouchListener interactionListener =
-                sInteractionListeners.remove(recyclerView);
-        if (interactionListener != null) {
-            recyclerView.removeOnItemTouchListener(interactionListener);
-        }
         for (int i = 0; i < recyclerView.getChildCount(); i++) {
             View child = recyclerView.getChildAt(i);
             if (child == null) continue;
-            sStackCards.remove(child);
             resetCardTransform(child);
         }
     }
@@ -1490,8 +1476,12 @@ public final class AliceTabStackHelper {
     private static final class AliceStackLayoutManager extends RecyclerView.LayoutManager
             implements ItemTouchHelper.ViewDropHandler {
         private final RecyclerView mRecyclerView;
+        private RecyclerView.@Nullable OnScrollListener mSnapListener;
+        private RecyclerView.@Nullable OnItemTouchListener mInteractionListener;
         private final BrowserControlsStateProvider mBrowserControls;
-        private final @Nullable Runnable mOnLayoutCompleted;
+        private @Nullable Runnable mOnLayoutCompleted;
+        private final Runnable mTapStarter = this::startTapAnimationNow;
+        private final Runnable mEnterStarter = this::startEnterAnimationNow;
         private final float mDensity;
 
         private int mCachedWidth = -1;
@@ -1524,6 +1514,7 @@ public final class AliceTabStackHelper {
         private boolean mStackDragActive;
         private @Nullable View mReorderSelectedView;
         private int[] mChildDrawingOrder = new int[0];
+        private int mDrawingOrderCount;
         private float mReorderExpansionProgress;
         private @Nullable ValueAnimator mReorderAnimator;
         private final WeakHashMap<View, Integer> mReorderAvoidanceStartLefts =
@@ -1613,7 +1604,7 @@ public final class AliceTabStackHelper {
                 RecyclerView recyclerView, int positionStart, int itemCount) {
             super.onItemsAdded(recyclerView, positionStart, itemCount);
             shiftSwipeDismissalsForInsertion(positionStart, itemCount);
-            mChildDrawingOrder = new int[0];
+            mDrawingOrderCount = 0;
         }
 
         @Override
@@ -1621,7 +1612,7 @@ public final class AliceTabStackHelper {
                 RecyclerView recyclerView, int positionStart, int itemCount) {
             super.onItemsRemoved(recyclerView, positionStart, itemCount);
             shiftSwipeDismissalsForRemoval(positionStart, itemCount);
-            mChildDrawingOrder = new int[0];
+            mDrawingOrderCount = 0;
             if (!mSwipeAwaitingDataRemoval) return;
             mSwipeAwaitingDataRemoval = false;
             mRecyclerView.removeCallbacks(mSnapRunnable);
@@ -1642,7 +1633,7 @@ public final class AliceTabStackHelper {
                 RecyclerView recyclerView, int from, int to, int itemCount) {
             super.onItemsMoved(recyclerView, from, to, itemCount);
             remapSwipeDismissalsForMove(from, to);
-            mChildDrawingOrder = new int[0];
+            mDrawingOrderCount = 0;
         }
 
         @Override
@@ -1675,7 +1666,7 @@ public final class AliceTabStackHelper {
             mDidInitialLayout = true;
 
             fillVisible(recycler, itemCount, cardWidthPx, cardHeightPx);
-            mChildDrawingOrder = new int[0];
+            mDrawingOrderCount = 0;
             if (mSwipeItemAnimatorRestorePending) {
                 mRecyclerView.postOnAnimation(this::restoreSwipeItemAnimatorWhenIdle);
             }
@@ -1690,7 +1681,7 @@ public final class AliceTabStackHelper {
                 int dx, RecyclerView.Recycler recycler, RecyclerView.State state) {
             final int itemCount = state.getItemCount();
             if (itemCount == 0 || dx == 0) return 0;
-            refreshLayoutMetricsIfNeeded();
+            refreshLayoutMetricsIfNeeded(/* checkWindow= */ false);
             mHorizontalDragStarted = true;
             cancelEdgeMotion();
             cancelEdgeBounce();
@@ -2045,15 +2036,19 @@ public final class AliceTabStackHelper {
         }
 
         private void cancelSwipeFillMotion() {
-            ValueAnimator animator = mSwipeFillAnimator;
-            mSwipeFillAnimator = null;
-            if (animator != null) animator.cancel();
+            clearSwipeFillAnimation();
             if (mSwipeVirtualTargetActive) {
                 mProgress = mSwipeReplacementTargetProgress;
                 mSwipePushProgress = 0f;
                 mSwipePushActive = false;
                 mSwipePushAnchor = RecyclerView.NO_POSITION;
             }
+        }
+
+        private void clearSwipeFillAnimation() {
+            ValueAnimator animator = mSwipeFillAnimator;
+            mSwipeFillAnimator = null;
+            if (animator != null) animator.cancel();
             mSwipeFillStartDistances.clear();
             mSwipeFillProgress = 0f;
             mSwipeFillPending = false;
@@ -2235,7 +2230,15 @@ public final class AliceTabStackHelper {
         }
 
         void shutdown() {
-            mRecyclerView.removeCallbacks(mSnapRunnable);
+            mOnLayoutCompleted = null;
+            if (mSnapListener != null) {
+                mRecyclerView.removeOnScrollListener(mSnapListener);
+                mSnapListener = null;
+            }
+            if (mInteractionListener != null) {
+                mRecyclerView.removeOnItemTouchListener(mInteractionListener);
+                mInteractionListener = null;
+            }
             mRecyclerView.removeCallbacks(mTapResetRunnable);
             mRecyclerView.removeCallbacks(mSwipeClearRunnable);
             releaseTouchVelocityTracker();
@@ -2244,13 +2247,18 @@ public final class AliceTabStackHelper {
             cancelEdgeBounce();
             cancelSwipeUndoAnimation();
             cancelSwipeFillAnimations();
+            mRecyclerView.removeCallbacks(mSnapAfterRemoval);
+            mRecyclerView.removeCallbacks(mSnapRunnable);
+            mSnapPending = false;
 
             ValueAnimator tapAnimator = mTapAnimator;
             mTapAnimator = null;
             if (tapAnimator != null) tapAnimator.cancel();
 
             org.chromium.chrome.browser.hub.HubAnimationConstants
-                    .setAliceHubEnterAnimationStarter(() -> {});
+                    .clearAliceHubAnimationStarter(mTapStarter);
+            org.chromium.chrome.browser.hub.HubAnimationConstants
+                    .clearAliceHubAnimationStarter(mEnterStarter);
             ValueAnimator enterAnimator = mEnterAnimator;
             mEnterAnimator = null;
             if (enterAnimator != null) enterAnimator.cancel();
@@ -2307,9 +2315,9 @@ public final class AliceTabStackHelper {
         }
 
         private void clearReorderLayerState() {
-            if (mReorderSelectedView == null && mChildDrawingOrder.length == 0) return;
+            if (mReorderSelectedView == null && mDrawingOrderCount == 0) return;
             mReorderSelectedView = null;
-            mChildDrawingOrder = new int[0];
+            mDrawingOrderCount = 0;
             for (int i = 0; i < getChildCount(); i++) {
                 View child = getChildAt(i);
                 if (child == null) continue;
@@ -2324,7 +2332,7 @@ public final class AliceTabStackHelper {
             if (active) {
                 mStackDragActive = true;
                 mReorderSelectedView = selectedView;
-                mChildDrawingOrder = new int[0];
+                mDrawingOrderCount = 0;
                 mRecyclerView.removeCallbacks(mSnapRunnable);
                 mSnapPending = false;
                 mRecyclerView.stopScroll();
@@ -2357,7 +2365,7 @@ public final class AliceTabStackHelper {
             if (mReorderSelectedView != selectedView) {
                 mReorderSelectedView = selectedView;
             }
-            mChildDrawingOrder = new int[0];
+            mDrawingOrderCount = 0;
             mRecyclerView.requestLayout();
         }
 
@@ -2387,7 +2395,7 @@ public final class AliceTabStackHelper {
         }
 
         int getChildDrawingOrder(int childCount, int drawingIndex) {
-            if (drawingIndex <= 0 || mChildDrawingOrder.length != childCount) {
+            if (drawingIndex <= 0 || mDrawingOrderCount != childCount) {
                 rebuildChildDrawingOrder(childCount);
             }
             return mChildDrawingOrder[drawingIndex];
@@ -2401,7 +2409,10 @@ public final class AliceTabStackHelper {
         }
 
         private void rebuildChildDrawingOrder(int childCount) {
-            mChildDrawingOrder = new int[childCount];
+            if (mChildDrawingOrder.length < childCount) {
+                mChildDrawingOrder = new int[childCount];
+            }
+            mDrawingOrderCount = childCount;
             for (int i = 0; i < childCount; i++) {
                 int insertionIndex = i;
                 while (insertionIndex > 0
@@ -2726,7 +2737,7 @@ public final class AliceTabStackHelper {
 
         private void cancelEnterAnimation(boolean requestLayout) {
             org.chromium.chrome.browser.hub.HubAnimationConstants
-                    .setAliceHubEnterAnimationStarter(() -> {});
+                    .clearAliceHubAnimationStarter(mEnterStarter);
             removeEnterAnimationPreDrawListener();
             ValueAnimator animator = mEnterAnimator;
             mEnterAnimator = null;
@@ -2944,7 +2955,7 @@ public final class AliceTabStackHelper {
             mTapFocusPosition =
                     Math.max(0, Math.min(itemCount - 1, focusedPosition));
             org.chromium.chrome.browser.hub.HubAnimationConstants
-                    .setAliceHubTapAnimationStarter(this::startTapAnimationNow);
+                    .setAliceHubTapAnimationStarter(mTapStarter);
         }
 
         void startTapAnimationNow() {
@@ -2958,7 +2969,7 @@ public final class AliceTabStackHelper {
                 return;
             }
             org.chromium.chrome.browser.hub.HubAnimationConstants
-                    .setAliceHubTapAnimationStarter(() -> {});
+                    .clearAliceHubAnimationStarter(mTapStarter);
             ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
             mTapAnimator = animator;
             animator.setDuration(TAP_CARD_EXIT_DURATION_MS);
@@ -3034,7 +3045,7 @@ public final class AliceTabStackHelper {
         void startEnterAnimationNow() {
             if (mEnterFocusPosition == RecyclerView.NO_POSITION) return;
             org.chromium.chrome.browser.hub.HubAnimationConstants
-                    .setAliceHubEnterAnimationStarter(() -> {});
+                    .clearAliceHubAnimationStarter(mEnterStarter);
             ValueAnimator previousAnimator = mEnterAnimator;
             mEnterAnimator = null;
             if (previousAnimator != null) previousAnimator.cancel();
@@ -3161,7 +3172,7 @@ public final class AliceTabStackHelper {
         private void cancelHubTapAnimation(boolean requestLayout) {
             mRecyclerView.removeCallbacks(mTapResetRunnable);
             org.chromium.chrome.browser.hub.HubAnimationConstants
-                    .setAliceHubTapAnimationStarter(() -> {});
+                    .clearAliceHubAnimationStarter(mTapStarter);
             ValueAnimator tapAnimator = mTapAnimator;
             mTapAnimator = null;
             if (tapAnimator != null) tapAnimator.cancel();
@@ -3524,13 +3535,8 @@ public final class AliceTabStackHelper {
             mRecyclerView.removeCallbacks(mSnapRunnable);
             mSnapPending = false;
             mRecyclerView.removeCallbacks(mSwipeClearRunnable);
-            ValueAnimator fillAnimator = mSwipeFillAnimator;
-            mSwipeFillAnimator = null;
-            if (fillAnimator != null) fillAnimator.cancel();
+            clearSwipeFillAnimation();
             mSwipeDismissals.clear();
-            mSwipeFillStartDistances.clear();
-            mSwipeFillProgress = 0f;
-            mSwipeFillPending = false;
             mSwipeFillFrozen = false;
             mSwipeCommitted = false;
             mSwipeReplacementActive = false;
@@ -3609,7 +3615,7 @@ public final class AliceTabStackHelper {
                     alreadySettled ? RecyclerView.NO_POSITION : targetPosition;
             mEnterFocusPosition = targetPosition;
             org.chromium.chrome.browser.hub.HubAnimationConstants
-                    .setAliceHubEnterAnimationStarter(this::startEnterAnimationNow);
+                    .setAliceHubEnterAnimationStarter(mEnterStarter);
             if (!alreadySettled) mRecyclerView.requestLayout();
         }
 
@@ -4174,8 +4180,25 @@ public final class AliceTabStackHelper {
         }
 
         private void refreshLayoutMetricsIfNeeded() {
+            refreshLayoutMetricsIfNeeded(/* checkWindow= */ true);
+        }
+
+        private void refreshLayoutMetricsIfNeeded(boolean checkWindow) {
             final int width = mRecyclerView.getWidth();
             final int height = mRecyclerView.getHeight();
+            final int topControlsHeight = mBrowserControls.getTopControlsHeight();
+            final int bottomControlsHeight = mBrowserControls.getBottomControlsHeight();
+            final int paddingTop = mRecyclerView.getPaddingTop();
+            final int paddingBottom = mRecyclerView.getPaddingBottom();
+            final boolean sameLayout =
+                    width == mCachedWidth
+                    && height == mCachedHeight
+                    && topControlsHeight == mCachedTopControlsHeight
+                    && bottomControlsHeight == mCachedBottomControlsHeight
+                    && paddingTop == mCachedPaddingTop
+                    && paddingBottom == mCachedPaddingBottom;
+            // 布局时核对真实窗口；滚动时沿用上次布局的窗口边界。
+            if (!checkWindow && sameLayout) return;
             @Nullable Activity activity =
                     org.chromium.base.ContextUtils.activityFromContext(
                             mRecyclerView.getContext());
@@ -4183,18 +4206,9 @@ public final class AliceTabStackHelper {
                     activity == null ? new Rect() : getCurrentWindowBoundsPx(activity);
             final int windowWidth = windowBounds.width();
             final int windowHeight = windowBounds.height();
-            final int topControlsHeight = mBrowserControls.getTopControlsHeight();
-            final int bottomControlsHeight = mBrowserControls.getBottomControlsHeight();
-            final int paddingTop = mRecyclerView.getPaddingTop();
-            final int paddingBottom = mRecyclerView.getPaddingBottom();
-            if (width == mCachedWidth
-                    && height == mCachedHeight
+            if (sameLayout
                     && windowWidth == mCachedWindowWidth
-                    && windowHeight == mCachedWindowHeight
-                    && topControlsHeight == mCachedTopControlsHeight
-                    && bottomControlsHeight == mCachedBottomControlsHeight
-                    && paddingTop == mCachedPaddingTop
-                    && paddingBottom == mCachedPaddingBottom) {
+                    && windowHeight == mCachedWindowHeight) {
                 return;
             }
 
@@ -4308,6 +4322,13 @@ sed -i '/^        mMediator.resetWithListOfTabs(tabs, tabGroupSyncIds, quickMode
 
 
 # ---------- 4) TabListCoordinator：横向样式的卡片尺寸 ----------
+sed -i '/^    public void onDestroy() {$/a\
+        // Alice patch start 0036\
+        if (AliceTabStackHelper.isStackLayout(mRecyclerView)) {\
+            AliceTabStackHelper.tearDown(mRecyclerView);\
+        }\
+        // Alice patch end 0036' "$path1"
+
 sed -i '/^    private void updateGridCardLayout(int viewWidth) {$/i\
     // Alice patch start 0036\
     /**\
@@ -6358,14 +6379,15 @@ sed -i '/^    private final float mThumbnailScale;$/a\
     // Alice patch end 0036\
 ' "$path5"
 
-sed -i '/^        mThumbnailScale = thumbnailScale;$/a\
+sed -i '/^        mThumbnailScale = thumbnailScale;$/c\
         // Alice patch start 0036\
-        // 横向牌堆不按整屏像素捕获，避免每张卡片占用一份全屏 Bitmap。\
+        // 两种样式都保留原有高清倍率，但不放大原始像素。\
+        mThumbnailScale = Math.min(1f, thumbnailScale);\
         mAliceHorizontalThumbnailScale =\
                 !DeviceFormFactor.isNonMultiDisplayContextOnTablet(mContext)\
                                 && deviceDensity > 1.5f\
-                        ? Math.max(thumbnailScale, 3.0f / deviceDensity)\
-                        : thumbnailScale;\
+                        ? Math.min(1f, Math.max(thumbnailScale, 3.0f / deviceDensity))\
+                        : mThumbnailScale;\
         // Alice patch end 0036\
 ' "$path5"
 
@@ -6524,15 +6546,8 @@ sed -i '/^    \/\*\* Called after native library is loaded\. \*\/$/i\
             return;\
         }\
 \
-        mAliceThumbnailReadTaskRunner.execute(\
-                () -> {\
-                    try {\
-                        @Nullable Bitmap bitmap = getJpegForTab(tabId, thumbnailSize);\
-                        if (bitmap != null) mAlicePrefetchedThumbnails.put(tabId, bitmap);\
-                    } finally {\
-                        PostTask.postTask(TaskTraits.UI_USER_VISIBLE, onFinished);\
-                    }\
-                });\
+        getAliceThumbnailFromDisk(\
+                tabId, thumbnailSize, ignored -> onFinished.run(), /* prefetch= */ true);\
     }\
     // Alice patch end 0036\
 ' "$path5"
@@ -6944,6 +6959,11 @@ sed -i '/^public class HubAnimationConstants {$/a\
 \
     public static void setAliceHubEnterAnimationStarter(Runnable starter) {\
         sAliceHubEnterAnimationStarter = starter;\
+    }\
+\
+    public static void clearAliceHubAnimationStarter(Runnable starter) {\
+        if (sAliceHubTapAnimationStarter == starter) sAliceHubTapAnimationStarter = () -> {};\
+        if (sAliceHubEnterAnimationStarter == starter) sAliceHubEnterAnimationStarter = () -> {};\
     }\
 \
     public static void setAlicePendingTabReorder(@Nullable Runnable reorder) {\

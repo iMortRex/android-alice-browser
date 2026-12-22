@@ -113,7 +113,7 @@ sed -i '/^    private final ArrayList<ThumbnailChangeListener> mListeners = new 
     private final Set<Integer> mAliceCompositingTabIds = new HashSet<>();\
     private final Map<Integer, List<AlicePendingThumbnailRequest>>\
             mAlicePendingThumbnailRequests = new HashMap<>();\
-    private final Map<AliceThumbnailReadKey, List<Callback<@Nullable Bitmap>>>\
+    private final Map<AliceThumbnailReadKey, AliceDiskRead>\
             mAlicePendingDiskThumbnailRequests = new HashMap<>();\
     private final SequencedTaskRunner mAliceThumbnailReadTaskRunner =\
             PostTask.createSequencedTaskRunner(TaskTraits.BEST_EFFORT_MAY_BLOCK);\
@@ -194,89 +194,61 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
         }\
     }\
 \
+    private static final class AliceDiskRead {\
+        final List<Callback<@Nullable Bitmap>> callbacks = new ArrayList<>();\
+        boolean prefetchOnly;\
+    }\
+\
     private void getAliceThumbnailFromDisk(\
             int tabId,\
             Size thumbnailSize,\
             Callback<@Nullable Bitmap> callback,\
-            boolean returnSharedBitmap) {\
+            boolean prefetch) {\
         AliceThumbnailReadKey key = new AliceThumbnailReadKey(tabId, thumbnailSize);\
-        List<Callback<@Nullable Bitmap>> pending =\
-                mAlicePendingDiskThumbnailRequests.get(key);\
+        AliceDiskRead pending = mAlicePendingDiskThumbnailRequests.get(key);\
         if (pending != null) {\
-            pending.add(callback);\
+            pending.callbacks.add(callback);\
+            if (!prefetch) pending.prefetchOnly = false;\
             return;\
         }\
 \
-        pending = new ArrayList<>();\
-        pending.add(callback);\
-        mAlicePendingDiskThumbnailRequests.put(key, pending);\
+        AliceDiskRead read = new AliceDiskRead();\
+        read.prefetchOnly = prefetch;\
+        read.callbacks.add(callback);\
+        mAlicePendingDiskThumbnailRequests.put(key, read);\
         getTabThumbnailFromDisk(\
                 tabId,\
                 thumbnailSize,\
                 (bitmap) -> {\
-                    if (bitmap == null) {\
-                        JniUniquePtr<NativeTabContentManager> nativePtr =\
-                                mNativeTabContentManager;\
-                        if (nativePtr == null) {\
-                            finishAliceThumbnailRead(key, callback, null);\
-                            return;\
-                        }\
+                    if (mAlicePendingDiskThumbnailRequests.get(key) != read) return;\
+                    JniUniquePtr<NativeTabContentManager> nativePtr = mNativeTabContentManager;\
+                    // 只有可见请求才需要 JPEG 缺失时的 ETC1 回退。\
+                    if (bitmap == null \&\& !read.prefetchOnly \&\& nativePtr != null) {\
                         TabContentManagerJni.get()\
                                 .getEtc1TabThumbnail(\
                                         nativePtr,\
                                         tabId,\
-                                        (fallbackBitmap) ->\
-                                                cacheAliceDiskThumbnail(\
-                                                        tabId,\
-                                                        key,\
-                                                        callback,\
-                                                        returnSharedBitmap,\
-                                                        fallbackBitmap));\
+                                        fallback -> finishAliceThumbnailRead(key, read, fallback));\
                         return;\
                     }\
-                    cacheAliceDiskThumbnail(\
-                            tabId,\
-                            key,\
-                            callback,\
-                            returnSharedBitmap,\
-                            bitmap);\
-                });\
-    }\
-\
-    private void cacheAliceDiskThumbnail(\
-            int tabId,\
-            AliceThumbnailReadKey key,\
-            Callback<@Nullable Bitmap> callback,\
-            boolean returnSharedBitmap,\
-            @Nullable Bitmap bitmap) {\
-        if (bitmap == null) {\
-            finishAliceThumbnailRead(key, callback, null);\
-            return;\
-        }\
-        // 预览位图生成后只读使用，缓存和调用方可以共享同一份像素内存。\
-        PostTask.postTask(\
-                TaskTraits.UI_USER_VISIBLE,\
-                () -> {\
-                    if (returnSharedBitmap) {\
-                        mAlicePrefetchedThumbnails.put(tabId, bitmap);\
-                    } else {\
-                        mAliceCompositedThumbnails.put(tabId, bitmap);\
-                    }\
-                    finishAliceThumbnailRead(key, callback, bitmap);\
+                    finishAliceThumbnailRead(key, read, bitmap);\
                 });\
     }\
 \
     private void finishAliceThumbnailRead(\
             AliceThumbnailReadKey key,\
-            Callback<@Nullable Bitmap> fallbackCallback,\
+            AliceDiskRead read,\
             @Nullable Bitmap bitmap) {\
-        List<Callback<@Nullable Bitmap>> callbacks =\
-                mAlicePendingDiskThumbnailRequests.remove(key);\
-        if (callbacks == null) {\
-            fallbackCallback.onResult(bitmap);\
-            return;\
+        // 标签移除或重新请求后，旧任务不能写回缓存或再次通知回调。\
+        if (!mAlicePendingDiskThumbnailRequests.remove(key, read)) return;\
+        if (bitmap != null) {\
+            if (read.prefetchOnly || (key.mWidth > 0 \&\& key.mHeight > 0)) {\
+                mAlicePrefetchedThumbnails.put(key.mTabId, bitmap);\
+            } else {\
+                mAliceCompositedThumbnails.put(key.mTabId, bitmap);\
+            }\
         }\
-        for (Callback<@Nullable Bitmap> pendingCallback : callbacks) {\
+        for (Callback<@Nullable Bitmap> pendingCallback : read.callbacks) {\
             pendingCallback.onResult(bitmap);\
         }\
     }\
@@ -288,18 +260,7 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
             Callback.runNullSafe(callback, null);\
             return;\
         }\
-        if (isAliceToolbarComposited(bitmap)) markAliceToolbarComposited(bitmap);\
         callback.onResult(bitmap);\
-    }\
-\
-    private @Nullable Bitmap copyAliceCompositedThumbnail(Bitmap bitmap) {\
-        try {\
-            Bitmap.@Nullable Config config = bitmap.getConfig();\
-            if (config == null) return null;\
-            return bitmap.copy(config, false);\
-        } catch (OutOfMemoryError ex) {\
-            return null;\
-        }\
     }\
 \
     private @Nullable Bitmap createAliceEtc1CacheBitmap(@Nullable Bitmap bitmap) {\
@@ -432,8 +393,8 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
         if (requests != null) {\
             for (AlicePendingThumbnailRequest request : requests) {\
                 if (bitmap == null) {\
-                    getTabThumbnailFromDisk(\
-                            tabId, request.mThumbnailSize, request.mCallback);\
+                    getAliceThumbnailFromDisk(\
+                            tabId, request.mThumbnailSize, request.mCallback, /* prefetch= */ false);\
                 } else {\
                     deliverAliceCompositedThumbnail(bitmap, request.mCallback);\
                     deliveredSharedBitmap = true;\
@@ -758,13 +719,18 @@ sed -i '/^        getTabThumbnailFromDisk(tabId, thumbnailSize, callback);$/c\
             }\
             return;\
         }\
-        getAliceThumbnailFromDisk(\
-                tabId,\
-                thumbnailSize,\
-                callback,\
-                /* returnSharedBitmap= */ thumbnailSize.getWidth() > 0\
-                        \&\& thumbnailSize.getHeight() > 0);\
+        getAliceThumbnailFromDisk(tabId, thumbnailSize, callback, /* prefetch= */ false);\
         // Alice patch end 0040' "$path1"
+
+# 原生初始化前重试耗尽时也要结束合并的请求，避免预热队列永久等待。
+sed -i '/^            if (attempts < WAIT_FOR_NATIVE_MAX_BACKOFF_ATTEMPTS) {$/,/^            }$/c\
+            // Alice patch start 0040\
+            if (attempts < WAIT_FOR_NATIVE_MAX_BACKOFF_ATTEMPTS) {\
+                getJpegForTabWithRefetch(tabId, thumbnailSize, attempts + 1, callback);\
+            } else {\
+                callback.onResult(null);\
+            }\
+            // Alice patch end 0040' "$path1"
 
 # 原生初始化前的磁盘回退同样避免以用户可见优先级阻塞首帧。
 sed -i '/^                TaskTraits.USER_VISIBLE_MAY_BLOCK,$/c\
@@ -914,7 +880,7 @@ sed -i '/^        if (!forceRemoval \&\& !mTabWindowManager\.canTabThumbnailBeDe
                 .removeIf(\
                         entry -> {\
                             if (entry.getKey().mTabId != tabId) return false;\
-                            pendingDiskReads.addAll(entry.getValue());\
+                            pendingDiskReads.addAll(entry.getValue().callbacks);\
                             return true;\
                         });\
         for (Callback<@Nullable Bitmap> pendingDiskRead : pendingDiskReads) {\

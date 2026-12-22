@@ -951,7 +951,7 @@ sed -i '/^    private static final WeakHashMap<View, Boolean> sStackCards = new 
     private static final float ALICE_CARD_SHADOW_BITMAP_SCALE = 0.25f;\
     private static final float ALICE_CARD_SHADOW_BITMAP_DRAW_SCALE =\
             1f / ALICE_CARD_SHADOW_BITMAP_SCALE;\
-    private static final int ALICE_CARD_SHADOW_ALPHA_PERCENT_LIGHT = 14;\
+    private static final int ALICE_CARD_SHADOW_ALPHA_PERCENT_LIGHT = 10;\
     private static final int ALICE_CARD_SHADOW_ALPHA_PERCENT_DARK = 26;\
     private static final int[] ALICE_CARD_SHADOW_DITHER = {\
             0, 8, 2, 10,\
@@ -1244,11 +1244,16 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
         HubAnimationConstants.setAliceCardShadowLayerEnabled(false);\
     }\
 \
-    private static void ditherCardShadowBitmap(Bitmap bitmap, int maxAlpha) {\
+    private static @Nullable Bitmap prepareCardShadowBitmaps(\
+            Bitmap bitmap, int maxAlpha, int marginPx) {\
         final int width = bitmap.getWidth();\
         final int height = bitmap.getHeight();\
         final int[] pixels = new int[width * height];\
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height);\
+        int minX = width;\
+        int minY = height;\
+        int maxX = -1;\
+        int maxY = -1;\
         for (int y = 0; y < height; y++) {\
             final int rowOffset = y * width;\
             final int ditherRow = (y & 3) << 2;\
@@ -1268,32 +1273,19 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                                                         + dither / 16f\
                                                         - 0.46875f)));\
                 pixels[rowOffset + x] = alpha << 24;\
+                if (alpha != 0) {\
+                    if (x < minX) minX = x;\
+                    if (x > maxX) maxX = x;\
+                    if (y < minY) minY = y;\
+                    maxY = y;\
+                }\
             }\
         }\
         bitmap.setPixels(pixels, 0, width, 0, 0, width, height);\
-    }\
-\
-    private static @Nullable Bitmap createCardShadowCoverageBitmap(\
-            Bitmap shadowBitmap, int marginPx) {\
+        // 预览用黑色阴影，合并层用灰度覆盖图；写回阴影后复用同一像素数组。\
         try {\
-            final int width = shadowBitmap.getWidth();\
-            final int height = shadowBitmap.getHeight();\
-            final int[] pixels = new int[width * height];\
-            shadowBitmap.getPixels(pixels, 0, width, 0, 0, width, height);\
-            int minX = width;\
-            int minY = height;\
-            int maxX = -1;\
-            int maxY = -1;\
             for (int i = 0; i < pixels.length; i++) {\
                 final int alpha = pixels[i] >>> 24;\
-                if (alpha != 0) {\
-                    final int x = i % width;\
-                    final int y = i / width;\
-                    if (x < minX) minX = x;\
-                    if (y < minY) minY = y;\
-                    if (x > maxX) maxX = x;\
-                    if (y > maxY) maxY = y;\
-                }\
                 pixels[i] =\
                         0xff000000 | alpha | (alpha << 8) | (alpha << 16);\
             }\
@@ -1421,9 +1413,8 @@ sed -i '/^    \/\*\* @return 列表可视区高度（去掉 padding）。 \*\/$/
                 cornerRadiusInBitmap,\
                 cornerRadiusInBitmap,\
                 clearPaint);\
-        ditherCardShadowBitmap(bitmap, maxAlpha);\
         sAliceCardShadowCoverageBitmap =\
-                createCardShadowCoverageBitmap(bitmap, marginPx);\
+                prepareCardShadowBitmaps(bitmap, maxAlpha, marginPx);\
         sAliceCardShadowBitmap = bitmap;\
         sAliceCardShadowLayoutClass = cardRoot.getClass();\
         sAliceCardShadowRootWidth = cardRootWidth;\

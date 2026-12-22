@@ -123,7 +123,7 @@ sed -i '/^        ChromeAccessibilityUtil\.get()\.removeObserver(mLayoutManager)
         // Alice patch end 0079' "$path4"
 
 # 同一 Tab 的所有捕获请求共用一个 native readback。
-sed -i '/^    private @Nullable Bitmap copyAliceCompositedThumbnail(Bitmap bitmap) {$/i\
+sed -i '/^    private @Nullable Bitmap createAliceEtc1CacheBitmap(@Nullable Bitmap bitmap) {$/i\
     // Alice patch start 0079\
     private static class AliceCaptureWaiter {\
         final boolean returnBitmap;\
