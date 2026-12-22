@@ -1,0 +1,19 @@
+#!/bin/bash
+# 恢复 Android 菜单中的“管理窗口”，沿用 Chromium 对活动窗口和可恢复窗口的计数。
+
+set -e
+
+path1="chrome/browser/flags/android/chrome_feature_list.cc"
+
+# 检测是否已应用
+if grep -q 'Alice patch start 0110' "$path1"; then
+    exit 100
+fi
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/../../alice-patch-transaction.sh"
+
+# 默认关闭应用内窗口管理器的弃用开关。
+sed -i '/^BASE_FEATURE(kInAppWindowManagerDeprecation, base::FEATURE_ENABLED_BY_DEFAULT);$/c\
+// Alice patch start 0110\
+BASE_FEATURE(kInAppWindowManagerDeprecation, base::FEATURE_DISABLED_BY_DEFAULT);\
+// Alice patch end 0110' "$path1"

@@ -39,6 +39,8 @@ sed -i '/^    private int mNavigationBarBackgroundColor = Integer.MIN_VALUE;$/a\
     private boolean mAliceLayoutAnimationActive;\
     private boolean mAliceNavigationBarLayoutSyncDeferred;\
     private @Nullable View mAliceNavigationBarFallbackView;\
+    private final ViewTreeObserver.OnWindowFocusChangeListener mAliceWindowFocusListener =\
+            this::onAliceWindowFocusChanged;\
     private final InsetObserver.WindowInsetObserver mAliceNavigationBarInsetObserver =\
             new InsetObserver.WindowInsetObserver() {\
                 @Override\
@@ -117,6 +119,8 @@ sed -i '/^                \.postOnAnimation(ToolbarPositionController.this::upda
         mControlContainer\
                 .getView()\
                 .addOnLayoutChangeListener(mAliceNavigationBarLayoutListener);\
+        mControlContainer.getView().getViewTreeObserver()\
+                .addOnWindowFocusChangeListener(mAliceWindowFocusListener);\
         scheduleAliceNavigationBarLayoutSync();\
         // Alice patch end 0080' "$path1"
 
@@ -126,6 +130,10 @@ sed -i '/^        mControlContainer.removeTouchEventObserver(mToolbarTouchObserv
         mControlContainer\
                 .getView()\
                 .removeOnLayoutChangeListener(mAliceNavigationBarLayoutListener);\
+        ViewTreeObserver aliceTree = mControlContainer.getView().getViewTreeObserver();\
+        if (aliceTree.isAlive()) {\
+            aliceTree.removeOnWindowFocusChangeListener(mAliceWindowFocusListener);\
+        }\
         InsetObserver aliceNavigationBarInsetObserver =\
                 mWindowAndroid.getInsetObserver();\
         if (aliceNavigationBarInsetObserver != null) {\
@@ -136,6 +144,13 @@ sed -i '/^        mControlContainer.removeTouchEventObserver(mToolbarTouchObserv
 
 sed -i '/^    private void updateNavigationBarBackground() {$/i\
     // Alice patch start 0080\
+    private void onAliceWindowFocusChanged(boolean hasFocus) {\
+        // Switching panes with the keyboard open may not change any inset values.\
+        if (mAliceDestroyed || !isAliceMultiWindow()) return;\
+        mControlContainer.getView().getRootView().requestApplyInsets();\
+        scheduleAliceNavigationBarLayoutSync();\
+    }\
+\
     private void onAliceNavigationBarInsetsChanged() {\
         WindowInsetsCompat aliceInsets =\
                 androidx.core.view.ViewCompat.getRootWindowInsets(\

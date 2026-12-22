@@ -403,12 +403,15 @@ sed -i '/^            int keyboardHeight = windowInsetsCompat\.getInsets(WindowI
                                     .bottom;\
             // Alice patch end 0033' "$path1"
 
-# 第一帧 onProgress 到来前不能使用 root 中已经更新的最终 inset，否则搜索框
-# 会先闪到最终位置。普通网页表单和搜索页共用同一套逐帧定位。
+# 分屏切走时地址栏可能仍保留焦点。只有当前接收输入的窗口才跟随键盘。
 sed -i '/^        if (mIsOmniboxFocusedSupplier.get() \&\& mCurrentPosition.get() == ControlsPosition.BOTTOM) {$/c\
         // Alice patch start 0033\
+        View aliceToolbar = mControlContainer.getView();\
+        boolean aliceMultiWindow = isAliceMultiWindow();\
         boolean aliceBottomControlsFollowIme =\
-                mIsOmniboxFocusedSupplier.get();\
+                mIsOmniboxFocusedSupplier.get()\
+                        && (!aliceMultiWindow || aliceToolbar.hasWindowFocus())\
+                        && aliceToolbar.getRootWindowInsets() != null;\
         if (aliceBottomControlsFollowIme\
                 \&\& mCurrentPosition.get() == ControlsPosition.BOTTOM) {\
             // Alice patch end 0033' "$path1"
@@ -423,13 +426,24 @@ sed -i '/^                        WindowManager.LayoutParams.SOFT_INPUT_STATE_AL
                                         : WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING));\
                         // Alice patch end 0033' "$path9"
 
-# 4) 工具栏底边取 IME 与导航栏 inset 的较大值。导航栏区域由独立的背景
-#    延伸层覆盖，工具栏本身不再为了填背景而永久上移。
+# 4) 分屏按当前窗口高度限制多行地址栏。IME 高度从窗口底边算起，
+#    扣除父布局已经避让的部分，避免工具栏和键盘之间多出一条导航栏。
 sed -i '/^            int maxHeight = windowHeight - keyboardHeight - statusBarHeight;$/c\
             // Alice patch start 0033\
+            if (aliceMultiWindow && aliceToolbar.getParent() instanceof View aliceParent) {\
+                int aliceRootHeight = aliceToolbar.getRootView().getHeight();\
+                if (aliceRootHeight > 0 && aliceParent.getHeight() > 0) {\
+                    aliceParent.getLocationInWindow(mAliceImeParentLocation);\
+                    int aliceParentBottom = mAliceImeParentLocation[1] + aliceParent.getHeight()\
+                            - aliceParent.getPaddingBottom();\
+                    int aliceGap = Math.max(0, aliceRootHeight - aliceParentBottom);\
+                    windowHeight = aliceRootHeight - aliceGap;\
+                    keyboardHeight = Math.max(0, keyboardHeight - aliceGap);\
+                }\
+            }\
             int aliceBottomInset =\
                     Math.max(keyboardHeight, getNavigationBarHeight());\
-            int maxHeight = windowHeight - aliceBottomInset - statusBarHeight;\
+            int maxHeight = Math.max(0, windowHeight - aliceBottomInset - statusBarHeight);\
             // Alice patch end 0033' "$path1"
 
 sed -i '/^            int maxTranslation = -(windowHeight - layer\.getHeight() - statusBarHeight);$/c\
@@ -539,6 +553,13 @@ sed -i '/^    private void updateControlContainerHeight(int height) {$/,/^    }$
     }\
 \
     // Alice patch start 0033\
+    private final int[] mAliceImeParentLocation = new int[2];\
+\
+    private boolean isAliceMultiWindow() {\
+        android.app.Activity activity = mWindowAndroid.getActivity().get();\
+        return activity != null && activity.isInMultiWindowMode();\
+    }\
+\
     private void updateImeLayerOffsets() {\
         updateViewOffset(mBottomToolbarLayer, mControlContainer.getView());\
         updateViewOffset(mProgressBarLayer, mToolbarProgressBarContainer);\

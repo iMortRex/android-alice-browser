@@ -430,11 +430,13 @@ sed -i '/^    private void updateHeightAndVisibility() {$/,/^        int newHeig
         // Alice: gate on the stable fullscreen state; the dispatched drawing flag\
         // goes stale during rotation and fullscreen transitions, which briefly\
         // removed the navigation-bar avoidance.\
+        // In split screen the root already pads for the system bars. Neither a\
+        // nonzero inset nor a cached fullscreen exit height should draw a second bar.\
         boolean aliceDrawingToEdge =\
-                mAliceForceChin\
-                        || (!mFullscreenManager.getPersistentFullscreenMode()\
-                                \&\& (mIsDrawingToEdge\
-                                        || mEdgeToEdgeBottomInsetPx > 0));\
+                !mInsetObserver.isAliceInMultiWindow()\
+                        && (mAliceForceChin\
+                                || (!mFullscreenManager.getPersistentFullscreenMode()\
+                                        && (mIsDrawingToEdge || mEdgeToEdgeBottomInsetPx > 0)));\
         int newHeight = aliceDrawingToEdge ? mEdgeToEdgeBottomInsetPx : 0;\
         // Alice patch end 0041\
 ' "$path10"

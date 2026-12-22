@@ -194,12 +194,14 @@ sed -i '/^    private int calculateBottomPadding() {$/a\
         // Alice patch end 0057\
 ' "$path7"
 
-# 工具栏导航栏高度判断改为从包装 Context 中解出 Activity。
+# DecorView 的 Context 不一定能解出 Activity，优先使用工具栏所属的窗口。
 sed -i '/^        if (aliceRoot.getContext() instanceof android.app.Activity$/,/^        }$/c\
         // Alice patch start 0057\
-        android.app.Activity aliceActivity =\
-                org.chromium.base.ContextUtils.activityFromContext(\
-                        aliceRoot.getContext());\
+        android.app.Activity aliceActivity = mWindowAndroid.getActivity().get();\
+        if (aliceActivity == null) {\
+            aliceActivity = org.chromium.base.ContextUtils.activityFromContext(\
+                    mControlContainer.getView().getContext());\
+        }\
         if (org.chromium.ui.UiUtils.isInMultiWindowOrNarrowWindow(aliceActivity)) {\
             return 0;\
         }\

@@ -38,6 +38,34 @@ sed -i '/^        \/\/ Exit early if there is a tappable navbar (3-button) as bo
         // 3-button navigation is handled by the patched configuration check.\
         // Alice patch end 0032' "$path2"
 
+# 进出分屏时，即使导航栏高度没变，也要重新交接根布局和底部 chin 的占位。
+sed -i '/^    private boolean mIsBottomChinEnabled;$/a\
+    // Alice patch start 0032\
+    private boolean mAliceLastMultiWindowMode;\
+    // Alice patch end 0032' "$path2"
+
+sed -i '/^        boolean changedWindowState = false;$/c\
+        // Alice patch start 0032\
+        boolean aliceMultiWindow = mActivity.isInMultiWindowMode();\
+        boolean changedWindowState = mAliceLastMultiWindowMode != aliceMultiWindow;\
+        mAliceLastMultiWindowMode = aliceMultiWindow;\
+        // Alice patch end 0032' "$path2"
+
+# 底置工具栏使用 ADJUST_NOTHING，自行读取原始 IME 帧。保留系统栏 inset，
+# 只阻止下游 EdgeToEdgeLayoutCoordinator 再给整个分屏窗口加键盘高度。
+sed -i '/^        boolean consumeBottomInsets = mAppliedContentViewPadding.bottom == 0;$/a\
+        // Alice patch start 0032\
+        if (aliceMultiWindow && !consumeBottomInsets && newKeyboardInsets.bottom > 0) {\
+            int aliceAdjustMode = mActivity.getWindow().getAttributes().softInputMode\
+                    & android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST;\
+            if (aliceAdjustMode == android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING) {\
+                windowInsets = new WindowInsetsCompat.Builder(windowInsets)\
+                        .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)\
+                        .build();\
+            }\
+        }\
+        // Alice patch end 0032' "$path2"
+
 # 是否为底部绘制统一使用新的 edge-to-edge 判断。
 sed -i '/^        boolean shouldDrawToBottomEdge =$/,/^                        pageOptedIntoBottomEdgeToEdge, currentLayoutType, mSystemInsets.bottom);$/c\
         // Alice patch start 0032\

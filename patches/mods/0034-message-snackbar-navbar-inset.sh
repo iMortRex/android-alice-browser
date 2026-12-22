@@ -693,6 +693,36 @@ sed -i '/^        int aliceNavigationBarHeight = 0;$/,/^        params.bottomMar
                         : aliceRestingBottomMargin;\
         params.bottomMargin = aliceBottomMargin;\
         // Alice patch end 0034' "$path2"
+# 分屏时系统也会向失焦的下方窗口分发 IME。保留原始 inset 供重新聚焦时使用，
+# 但根布局和网页视口都不能为另一个窗口的键盘腾出高度。
+sed -i '/^    private void updateKeyboardInset() {$/i\
+    // Alice patch start 0034\
+    public boolean isAliceInMultiWindow() {\
+        return mContextReference.get() instanceof android.app.Activity activity\
+                && activity.isInMultiWindowMode();\
+    }\
+    // Alice patch end 0034\
+' "$path4"
+
+sed -i '/^        mLastAdjustedWindowInsets = insets;$/i\
+        // Alice patch start 0034\
+        if (!view.hasWindowFocus() && isAliceInMultiWindow()\
+                && (insets.isVisible(ime()) || insets.getInsets(ime()).bottom > 0)) {\
+            insets = new WindowInsetsCompat.Builder(insets)\
+                    .setInsets(ime(), Insets.NONE)\
+                    .setVisible(ime(), false)\
+                    .build();\
+        }\
+        // Alice patch end 0034' "$path4"
+
+sed -i '/^        int keyboardInset = KeyboardUtils.calculateKeyboardHeightFromWindowInsets(rootView);$/c\
+        // Alice patch start 0034\
+        int keyboardInset =\
+                !rootView.hasWindowFocus() && isAliceInMultiWindow()\
+                        ? 0\
+                        : KeyboardUtils.calculateKeyboardHeightFromWindowInsets(rootView);\
+        // Alice patch end 0034' "$path4"
+
 # 8) 把 IME 动画状态保存在 InsetObserver，供动画开始后才创建的
 #     气泡读取，避免它们错过 onPrepare 后直接用最终 inset 定位。
 sed -i '/^    private boolean mIsKeyboardInOverlayMode;$/a\
