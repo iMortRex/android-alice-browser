@@ -23,8 +23,9 @@ sed -i '/^        mTextPaint\.setTypeface(Typeface\.create("google-sans-medium",
         mTextPaint.setStrokeCap(Paint.Cap.ROUND);\
         // Alice patch end 0108' "$path1"
 
-# 半档补偿宽度随字号缩放，落在 700 与 900 之间。
+# 两位数用更宽的描边补偿字号缩小，一位数和表情保持原比例。
 sed -i '/^        mTextPaint\.setTextSize(textSizePx);$/a\
         // Alice patch start 0108\
-        mTextPaint.setStrokeWidth(textSizePx * 0.045f);\
+        float strokeRatio = mTabCount >= 10 && mTabCount <= 99 ? 0.07f : 0.05f;\
+        mTextPaint.setStrokeWidth(textSizePx * strokeRatio);\
         // Alice patch end 0108' "$path1"
