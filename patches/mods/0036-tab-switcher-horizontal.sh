@@ -1725,6 +1725,21 @@ public final class AliceTabStackHelper {
             return scrollDx;
         }
 
+        @Override
+        public void collectAdjacentPrefetchPositions(
+                int dx, int dy, RecyclerView.State state, LayoutPrefetchRegistry registry) {
+            if (dx == 0 || mStackDragActive || mSwipeVirtualTargetActive) return;
+            int direction = Integer.signum(dx);
+            int edge = Math.round(mProgress)
+                    + (dx > 0 ? MAX_ATTACHED_RIGHT_CARDS : -MAX_ATTACHED_LEFT_CARDS);
+            int step = Math.max(1, Math.round(getLayoutCardWidthPx() * SCROLL_STEP_FRACTION));
+            for (int i = 1; i <= 2; i++) {
+                int position = edge + direction * i;
+                if (position < 0 || position >= state.getItemCount()) break;
+                registry.addPosition(position, i * step);
+            }
+        }
+
         private @Nullable AliceSwipeDismissal findSwipeDismissal(int position) {
             for (AliceSwipeDismissal dismissal : mSwipeDismissals) {
                 if (dismissal.position == position) return dismissal;
@@ -4263,6 +4278,24 @@ ALICE_EOF
 sed -i 's|^  "java/src/org/chromium/chrome/browser/ChromeApplicationImplHooks.java",$|&\n  # Alice patch start 0036\n  "java/src/org/chromium/chrome/browser/tasks/tab_management/AliceTabStackHelper.java",\n  # Alice patch end 0036|' "$path6"
 
 # ---------- 1) TabListCoordinator：GRID 分支记下网格布局管理器并应用当前样式 ----------
+# 横滑和 RecyclerView 预取都会绑定卡片；隐藏时被清空的缓存卡片还会直接重新附着。
+sed -i '/^                new SimpleRecyclerViewAdapter(mModelList) {$/a\
+                    // Alice patch start 0036\
+                    @Override\
+                    public void onBindViewHolder(\
+                            SimpleRecyclerViewAdapter.ViewHolder holder, int position) {\
+                        restoreAliceThumbnailForCard(position);\
+                        super.onBindViewHolder(holder, position);\
+                    }\
+\
+                    @Override\
+                    public void onViewAttachedToWindow(SimpleRecyclerViewAdapter.ViewHolder holder) {\
+                        super.onViewAttachedToWindow(holder);\
+                        restoreAliceThumbnailForCard(holder.getBindingAdapterPosition());\
+                    }\
+                    // Alice patch end 0036\
+' "$path1"
+
 # 上游的网格分支照常创建（这样切回「默认」样式时可以直接还原这个 LayoutManager），
 # 建完再按设置看要不要换成横向堆叠布局。
 sed -i '/^            mMediator.setRecyclerViewItemAnimationToggle(mRecyclerView::setDisableItemAnimations);$/a\
@@ -4296,9 +4329,6 @@ sed -i '/^    private @Nullable OnLayoutChangeListener mListLayoutListener;$/a\
 \
     /** 已经应用到界面上的样式；初始值按默认样式处理，避免改动上游首屏。 */\
     private int mAliceAppliedStyle = AliceTabStackHelper.STYLE_DEFAULT;\
-\
-    /** 同一帧只调度一次可见卡片缩略图补装。 */\
-    private boolean mAliceVisibleThumbnailRestoreScheduled;\
 \
     /** 重入后下一帧强制刷新所有可见卡片的缩略图。 */\
     private boolean mAliceRefreshVisibleThumbnailsAfterResume;\
@@ -4359,6 +4389,7 @@ sed -i '/^    private void updateGridCardLayout(int viewWidth) {$/i\
         } else {\
             AliceTabStackHelper.tearDown(mRecyclerView);\
             mMediator.setAliceStackStyle(false);\
+            mAliceRefreshVisibleThumbnailsAfterResume = false;\
             if (mAliceGridLayoutManager != null) {\
                 mRecyclerView.setLayoutManager(mAliceGridLayoutManager);\
             }\
@@ -4368,7 +4399,12 @@ sed -i '/^    private void updateGridCardLayout(int viewWidth) {$/i\
         mAliceAppliedStyle = selectedStyle;\
     }\
 \
-    /** 布局完成后只补装当前实际附着的卡片，不为整份标签模型批量更新。 */\
+    private void restoreAliceThumbnailForCard(int position) {\
+        if (position != RecyclerView.NO_POSITION \&\& mMediator.isAliceTabListTracking()) {\
+            mMediator.restoreAliceThumbnailAtPosition(position);\
+        }\
+    }\
+\
     private void onAliceStackLayoutCompleted() {\
         if (AliceTabStackHelper.isStackLayout(mRecyclerView)\
                 \&\& !mAliceCardLayoutUpdateScheduled) {\
@@ -4386,21 +4422,6 @@ sed -i '/^    private void updateGridCardLayout(int viewWidth) {$/i\
             AliceTabStackHelper.postOnNextFrame(\
                     this::refreshAliceVisibleThumbnailsAfterResume);\
         }\
-        if (mAliceVisibleThumbnailRestoreScheduled) return;\
-        mAliceVisibleThumbnailRestoreScheduled = true;\
-        AliceTabStackHelper.postOnNextFrame(\
-                () -> {\
-                    mAliceVisibleThumbnailRestoreScheduled = false;\
-                    if (!AliceTabStackHelper.isStackLayout(mRecyclerView)) return;\
-                    for (int i = 0; i < mRecyclerView.getChildCount(); i++) {\
-                        @Nullable View child = mRecyclerView.getChildAt(i);\
-                        if (child == null) continue;\
-                        int position = mRecyclerView.getChildAdapterPosition(child);\
-                        if (position != RecyclerView.NO_POSITION) {\
-                            mMediator.restoreAliceThumbnailAtPosition(position);\
-                        }\
-                    }\
-                });\
     }\
 \
     /**\
@@ -4409,6 +4430,7 @@ sed -i '/^    private void updateGridCardLayout(int viewWidth) {$/i\
      * 竖直方向的位置由 AliceTabStackHelper 的 ItemDecoration 居中。\
      */\
     private void updateAliceStackCardLayout(int viewWidth) {\
+        if (!AliceTabStackHelper.isStackLayout(mRecyclerView)) return;\
         if (mRecyclerView.isInLayout()) {\
             if (mAliceCardLayoutUpdateScheduled) return;\
             mAliceCardLayoutUpdateScheduled = true;\
@@ -5533,7 +5555,8 @@ sed -i '/^    void updateTab(int index, Tab tab, boolean isUpdatingId, boolean q
         if (tabIds.isEmpty()) return;\
 \
         final int generation = ++mAlicePrefetchGeneration;\
-        final Size size = thumbnailSize;\
+        final Size size = org.chromium.chrome.browser.tab.TabUtils.deriveThumbnailSize(\
+                thumbnailSize, mActivity);\
         final int selectedTabId = currentTab.getId();\
         final ThumbnailProvider provider = assumeNonNull(mThumbnailProvider);\
         AliceTabStackHelper.postOnNextFrameDelayed(\
@@ -6476,6 +6499,15 @@ sed -i '/^    private static Callback<@Nullable Bitmap> adaptCallback(/i\
 sed -i '/^    private class MultiThumbnailFetcher {$/i\
     // Alice patch start 0036\
     @Override\
+    public void prefetchTabThumbnail(\
+            MultiThumbnailMetadata metadata,\
+            Size thumbnailSize,\
+            boolean isSelected,\
+            Runnable onFinished) {\
+        mTabContentManager.prefetchTabThumbnail(metadata.tabId, thumbnailSize, onFinished);\
+    }\
+\
+    @Override\
     public void refreshTabThumbnail(Tab tab, Runnable onFinished) {\
         if (tab.isDestroyed() || tab.isClosing()) {\
             onFinished.run();\
@@ -6598,6 +6630,11 @@ sed -i '/^    private @Nullable GridLayoutManager mGridLayoutManager;$/a\
 \
     void setAliceStackStyle(boolean enabled) {\
         mAliceStackStyle = enabled;\
+        if (!enabled) {\
+            mAliceDeferNewTabModelUpdate = false;\
+            mAliceDeferredNewTabLaunchTypes.clear();\
+            prepareHiding();\
+        }\
     }\
 \
     /** 把真实 TabModel 中的激活标签移动到末尾。 */\
@@ -7191,14 +7228,11 @@ sed -i '/^            \/\/ Do this last so the Hub is ready to show again\.$/i\
 ' "$path26"
 
 sed -i 's#^            mRootView\.addView(containerView, /\* index= \*/ 0, params);$#            // Alice patch start 0036\
-            // 横向样式保留 Hub 容器，避免每次显示重新 attach 整棵视图树。\
-            if (HubAnimationConstants.isAliceHorizontalStyle()\
-                    \&\& !org.chromium.base.SysUtils.isLowEndDevice()) {\
-                if (containerView.getParent() != mRootView) {\
-                    mRootView.addView(containerView, /* index= */ 0, params);\
-                }\
-            } else {\
+            // 横向退出后容器可能仍在根视图中，即使此时已切回默认样式。\
+            if (containerView.getParent() != mRootView) {\
                 mRootView.addView(containerView, /* index= */ 0, params);\
+            } else {\
+                containerView.requestLayout();\
             }\
             // Alice patch end 0036#' "$path26"
 

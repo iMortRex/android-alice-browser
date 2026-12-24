@@ -1,9 +1,8 @@
 #!/bin/bash
 # 横向牌堆点击非当前标签时，让标签切换的布局和绘制先完成，再启动 Hub 收起动画。
 # 收起动画优先复用进入 Hub 时已经捕获的当前页快照。
-# 进入 Hub 时与默认网格共用 cacheTabThumbnailWithCallback 的抓取和失败回退时序。
+# 两种样式入场共用短截图时限，超时优先采用同一标签的旧图。
 # 从横向牌堆返回时跳过已隐藏旧标签的重复截图。
-# 当前标签和默认标签网格样式保持原有时序。
 # 依赖 0036-tab-switcher-horizontal.sh、0040-tab-preview-browser-ui.sh。
 
 set -e
@@ -63,7 +62,7 @@ sed -i '/^                if (!mVisibleTab\.isClosing()$/,/^                }$/c
                 // Alice patch end 0088
 ' "$path4"
 
-# 横向 Hub 每轮进入都强制发起新截图；卡片刷新只合并本轮仍在进行的捕获，不复用上一轮旧时间戳。
+# 卡片刷新合并正在进行的捕获，或复用刚完成的快照。
 sed -i '/^    private final boolean mSnapshotsEnabled;$/i\
     // Alice patch start 0088\
     private final Map<Integer, Long> mAliceFreshThumbnailTimes = new HashMap<>();\
@@ -80,32 +79,40 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
                 && SystemClock.elapsedRealtime() - capturedAt <= maxAgeMs;\
     }\
 \
-    public void getAliceTabThumbnailForHub(\
-            Tab tab, Callback<@Nullable Bitmap> callback) {\
-        if (!mSnapshotsEnabled) {\
-            callback.onResult(null);\
-            return;\
-        }\
-        int tabId = tab.getId();\
-        mAliceFreshThumbnailTimes.remove(tabId);\
-        captureAliceTabThumbnailForHub(tab, callback);\
-    }\
-\
-    private void captureAliceTabThumbnailForHub(\
-            Tab tab, Callback<@Nullable Bitmap> callback) {\
-        cacheTabThumbnailWithCallback(\
-                tab,\
-                /* returnBitmap= */ true,\
-                (capturedBitmap) -> {\
-                    if (capturedBitmap == null) {\
-                        callback.onResult(null);\
-                    } else if (shouldCaptureAliceToolbar()\
-                            \&\& !isAliceToolbarComposited(capturedBitmap)) {\
-                        composeAliceToolbarForHub(tab, capturedBitmap, callback);\
+    /** 直接读取上一次落盘的预览，绕过等待本轮截图完成的 JPEG 队列。 */\
+    public void prefetchAliceHubFallback(int tabId) {\
+        List<AliceCaptureWaiter> capture = mAliceCaptureWaiters.get(tabId);\
+        if (capture == null || getAliceCachedThumbnail(tabId) != null) return;\
+        Callback<@Nullable Bitmap> accept =\
+                bitmap -> {\
+                    if (bitmap == null || mAliceCaptureWaiters.get(tabId) != capture\
+                            || getAliceCachedThumbnail(tabId) != null) return;\
+                    mAlicePrefetchedThumbnails.put(tabId, bitmap);\
+                };\
+        getJpegForTabNoRefetch(\
+                tabId, new Size(0, 0),\
+                bitmap -> {\
+                    if (mAliceCaptureWaiters.get(tabId) != capture) return;\
+                    JniUniquePtr<NativeTabContentManager> nativePtr = mNativeTabContentManager;\
+                    if (bitmap == null \&\& nativePtr != null) {\
+                        TabContentManagerJni.get().getEtc1TabThumbnail(nativePtr, tabId, accept);\
                     } else {\
-                        callback.onResult(capturedBitmap);\
+                        accept.onResult(bitmap);\
                     }\
                 });\
+    }\
+\
+    /** 入场超时后解除卡片等待，实际截图仍会正常写入缓存。 */\
+    public void useAliceHubFallback(int tabId, Bitmap fallback) {\
+        if (!mAliceCompositingTabIds.remove(tabId)) return;\
+        if (getAliceCachedThumbnail(tabId) == null) {\
+            mAlicePrefetchedThumbnails.put(tabId, fallback);\
+        }\
+        List<AlicePendingThumbnailRequest> pending = mAlicePendingThumbnailRequests.remove(tabId);\
+        if (pending == null) return;\
+        for (AlicePendingThumbnailRequest request : pending) {\
+            request.mCallback.onResult(fallback);\
+        }\
     }\
 \
     private void composeAliceToolbarForHub(\
@@ -320,6 +327,8 @@ sed -i '/^                    @Override$/{
 sed -i '/^public class HubLayout extends Layout implements HubLayoutController, AppHeaderObserver {$/a\
     // Alice patch start 0088\
     private static final long ALICE_TAB_SWITCH_ANIMATION_DELAY_MS = 16L;\
+    private static final long ALICE_HUB_CAPTURE_TIMEOUT_MS = 100L;\
+    private int mAliceHubCaptureGeneration;\
     private final Runnable mAliceDeferredHubHide = this::startHiding;\
     private @Nullable Bitmap mAliceLastShownTabBitmap;\
     private int mAliceLastShownTabBitmapId = Tab.INVALID_TAB_ID;\
@@ -387,6 +396,7 @@ sed -i '/^    public void selectTabAndHideHubLayout(@TabId int tabId) {$/,/^    
     }\
 \
     private void clearAliceHideThumbnailState() {\
+        mAliceHubCaptureGeneration++;\
         mAlicePendingHideThumbnailCallback = null;\
         mAlicePendingHideThumbnailTabId = Tab.INVALID_TAB_ID;\
     }\
@@ -416,7 +426,7 @@ sed -i '/^    public void destroy() {$/a\
 ' "$path1"
 
 # 记录进入 Hub 时捕获的当前页快照，供立即返回时反向缩放。
-# 横向样式复用默认网格的新截图请求，仅在系统抓取失败时采用其既有回退结果。
+# 入场只等一次，迟到的截图可以更新卡片缓存，但不能再次完成动画的 Promise。
 sed -i '/^    private void captureTabThumbnail($/,/^    }$/c\
     // Alice patch start 0088\
     private void captureTabThumbnail(\
@@ -426,57 +436,47 @@ sed -i '/^    private void captureTabThumbnail($/,/^    }$/c\
             return;\
         }\
 \
-        assumeNonNull(mTabContentManager);\
-        int aliceTabId = currentTab.getId();\
-        if (HubAnimationConstants.isAliceHorizontalStyle()) {\
-            mTabContentManager.getAliceTabThumbnailForHub(\
-                    currentTab,\
-                    (bitmap) -> {\
-                        if (bitmap != null) {\
-                            rememberAliceShownTabBitmap(aliceTabId, bitmap);\
-                            bitmapPromise.fulfill(bitmap);\
-                            return;\
-                        }\
-                        resolveAlicePendingHideThumbnail(aliceTabId, null);\
-                        bitmapPromise.fulfill(getAliceHidePlaceholderBitmap());\
-                    });\
-            return;\
-        }\
-        captureAliceTabThumbnailFresh(currentTab, bitmapPromise);\
-    }\
-\
-    private void captureAliceTabThumbnailFresh(\
-            Tab currentTab, Promise<@Nullable Bitmap> bitmapPromise) {\
-        assumeNonNull(mTabContentManager);\
-        int aliceTabId = currentTab.getId();\
-        mTabContentManager.cacheTabThumbnailWithCallback(\
+        TabContentManager manager = assumeNonNull(mTabContentManager);\
+        int tabId = currentTab.getId();\
+        int generation = ++mAliceHubCaptureGeneration;\
+        Callback<@Nullable Bitmap> finish =\
+                bitmap -> {\
+                    if (generation != mAliceHubCaptureGeneration || bitmapPromise.isFulfilled()) {\
+                        return;\
+                    }\
+                    @Nullable Bitmap result = bitmap;\
+                    if (result == null || result.isRecycled()) {\
+                        result = manager.getAliceCachedThumbnail(tabId);\
+                    }\
+                    if (result == null \&\& mAliceLastShownTabBitmapId == tabId\
+                            \&\& mAliceLastShownTabBitmap != null\
+                            \&\& !mAliceLastShownTabBitmap.isRecycled()) {\
+                        result = mAliceLastShownTabBitmap;\
+                    }\
+                    if (result == null) {\
+                        resolveAlicePendingHideThumbnail(tabId, null);\
+                    } else {\
+                        if (bitmap == null) manager.useAliceHubFallback(tabId, result);\
+                        rememberAliceShownTabBitmap(tabId, result);\
+                    }\
+                    bitmapPromise.fulfill(result);\
+                };\
+        PostTask.postDelayedTask(\
+                TaskTraits.UI_USER_VISIBLE, () -> finish.onResult(null), ALICE_HUB_CAPTURE_TIMEOUT_MS);\
+        manager.cacheTabThumbnailWithCallback(\
                 currentTab,\
                 /* returnBitmap= */ true,\
-                (bitmap) -> {\
-                    if (bitmap != null) {\
-                        rememberAliceShownTabBitmap(aliceTabId, bitmap);\
-                        bitmapPromise.fulfill(bitmap);\
+                bitmap -> {\
+                    if (generation != mAliceHubCaptureGeneration || bitmapPromise.isFulfilled()) {\
                         return;\
                     }\
-                    if (!currentTab.isNativePage()) {\
-                        resolveAlicePendingHideThumbnail(aliceTabId, null);\
-                        bitmapPromise.fulfill(null);\
-                        return;\
+                    if (bitmap == null \&\& currentTab.isNativePage()) {\
+                        manager.getEtc1TabThumbnailWithCallback(tabId, finish);\
+                    } else {\
+                        finish.onResult(bitmap);\
                     }\
-\
-                    assumeNonNull(mTabContentManager);\
-                    mTabContentManager.getEtc1TabThumbnailWithCallback(\
-                            aliceTabId,\
-                            (cachedBitmap) -> {\
-                                rememberAliceShownTabBitmap(\
-                                        aliceTabId, cachedBitmap);\
-                                if (cachedBitmap == null) {\
-                                    resolveAlicePendingHideThumbnail(\
-                                            aliceTabId, null);\
-                                }\
-                                bitmapPromise.fulfill(cachedBitmap);\
-                            });\
                 });\
+        if (!bitmapPromise.isFulfilled()) manager.prefetchAliceHubFallback(tabId);\
     }\
     // Alice patch end 0088
 ' "$path1"
@@ -511,6 +511,17 @@ sed -i '/^    public void doneHiding() {$/a\
         // Alice patch end 0088
 ' "$path1"
 
+# 动画提供者存活时保留完成动作，避免等待截图期间弱引用被回收。
+sed -i '/^    private final @Nullable ImageViewWeakRefBitmapCallback mBitmapCallback;$/a\
+    // Alice patch start 0088\
+    private final Runnable mAliceBitmapReady = this::maybeSupplyAnimation;\
+    // Alice patch end 0088' "$path2"
+
+sed -i '/^                                mShrinkExpandImageView, this::maybeSupplyAnimation)$/c\
+                                // Alice patch start 0088\
+                                mShrinkExpandImageView, mAliceBitmapReady)\
+                                // Alice patch end 0088' "$path2"
+
 # 记录缩略图回调返回的具体结果，区分“尚未返回”和“没有快照”。
 sed -i '/^        private final WeakReference<Runnable> mOnFinishedRunnableRef;$/a\
         // Alice patch start 0088\
@@ -532,8 +543,8 @@ sed -i '/^        boolean bitmapSatisfied =$/,/^        if (!bitmapSatisfied || 
                 \&\& mBitmapCallback != null\
                 \&\& mBitmapCallback.mAliceBitmapUnavailable\
                 \&\& (mAnimationType == HubLayoutAnimationType.SHRINK_TAB\
-                        || mAnimationType == HubLayoutAnimationType.EXPAND_TAB)\
-                \&\& HubAnimationConstants.isAliceHorizontalStyle()) {\
+                        || (mAnimationType == HubLayoutAnimationType.EXPAND_TAB\
+                                \&\& HubAnimationConstants.isAliceHorizontalStyle()))) {\
             supplyFallbackAnimator();\
             return;\
         }\

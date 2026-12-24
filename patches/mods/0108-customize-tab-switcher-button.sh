@@ -26,6 +26,6 @@ sed -i '/^        mTextPaint\.setTypeface(Typeface\.create("google-sans-medium",
 # 两位数用更宽的描边补偿字号缩小，一位数和表情保持原比例。
 sed -i '/^        mTextPaint\.setTextSize(textSizePx);$/a\
         // Alice patch start 0108\
-        float strokeRatio = mTabCount >= 10 && mTabCount <= 99 ? 0.07f : 0.05f;\
+        float strokeRatio = mTabCount >= 10 && mTabCount <= 99 ? 0.045f : 0.035f;\
         mTextPaint.setStrokeWidth(textSizePx * strokeRatio);\
         // Alice patch end 0108' "$path1"

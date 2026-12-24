@@ -1,5 +1,5 @@
 #!/bin/bash
-# 标签预览：在网页快照中合成底部工具栏和系统导航栏区域，合成和异步任务放到后台串行执行，
+# 标签预览：在网页快照中合成底部工具栏和系统导航栏区域，后台串行合成、限并发解码，
 # 缓存按像素内存限额淘汰，并避免横向预览重复复制全尺寸位图。
 
 set -e
@@ -116,7 +116,10 @@ sed -i '/^    private final ArrayList<ThumbnailChangeListener> mListeners = new 
     private final Map<AliceThumbnailReadKey, AliceDiskRead>\
             mAlicePendingDiskThumbnailRequests = new HashMap<>();\
     private final SequencedTaskRunner mAliceThumbnailReadTaskRunner =\
-            PostTask.createSequencedTaskRunner(TaskTraits.BEST_EFFORT_MAY_BLOCK);\
+            PostTask.createSequencedTaskRunner(TaskTraits.USER_VISIBLE_MAY_BLOCK);\
+    private final SequencedTaskRunner mAliceCardReadTaskRunner =\
+            PostTask.createSequencedTaskRunner(TaskTraits.USER_VISIBLE_MAY_BLOCK);\
+    private int mAliceCardReadIndex;\
     private final SequencedTaskRunner mAliceThumbnailCopyTaskRunner =\
             PostTask.createSequencedTaskRunner(TaskTraits.USER_VISIBLE_MAY_BLOCK);\
     private static final int ALICE_COMPOSITED_THUMBNAIL_CACHE_MAX_BYTES = 48 * 1024 * 1024;\
@@ -153,6 +156,14 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
         @Nullable Bitmap mBitmap;\
         @Nullable AliceToolbarComposition mComposition;\
         boolean mPrepared;\
+    }\
+\
+    public @Nullable Bitmap getAliceCachedThumbnail(int tabId) {\
+        if (!mSnapshotsEnabled) return null;\
+        @Nullable Bitmap bitmap = mAliceCompositedThumbnails.get(tabId);\
+        if (bitmap != null \&\& !bitmap.isRecycled()) return bitmap;\
+        bitmap = mAlicePrefetchedThumbnails.get(tabId);\
+        return bitmap != null \&\& !bitmap.isRecycled() ? bitmap : null;\
     }\
 \
     private static class AlicePendingThumbnailRequest {\
@@ -656,14 +667,9 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
         }\
 \
         // Alice patch start 0040\
-        @Nullable Bitmap compositedThumbnail = mAliceCompositedThumbnails.get(tabId);\
-        if (compositedThumbnail != null \&\& !compositedThumbnail.isRecycled()) {\
-            deliverAliceCompositedThumbnail(compositedThumbnail, callback);\
-            return;\
-        }\
-        @Nullable Bitmap prefetchedThumbnail = mAlicePrefetchedThumbnails.get(tabId);\
-        if (prefetchedThumbnail != null \&\& !prefetchedThumbnail.isRecycled()) {\
-            deliverAliceCompositedThumbnail(prefetchedThumbnail, callback);\
+        @Nullable Bitmap cached = getAliceCachedThumbnail(tabId);\
+        if (cached != null) {\
+            callback.onResult(cached);\
             return;\
         }\
         if (shouldCaptureAliceToolbar()) {\
@@ -688,7 +694,7 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
         TabContentManagerJni.get().getEtc1TabThumbnail(nativePtr, tabId, callback);\
     }' "$path1"
 
-# 拦截缩略图读取：合成期间排队请求，优先返回最近合成结果。
+# 在入场时限内等待本轮合成，超时后卡片和动画共享同一张旧图。
 sed -i '/^        getTabThumbnailFromDisk(tabId, thumbnailSize, callback);$/c\
         // Alice patch start 0040\
         if (mAliceCompositingTabIds.contains(tabId)) {\
@@ -701,22 +707,9 @@ sed -i '/^        getTabThumbnailFromDisk(tabId, thumbnailSize, callback);$/c\
             requests.add(new AlicePendingThumbnailRequest(thumbnailSize, callback));\
             return;\
         }\
-        @Nullable Bitmap compositedThumbnail = mAliceCompositedThumbnails.get(tabId);\
-        if (compositedThumbnail != null \&\& !compositedThumbnail.isRecycled()) {\
-            if (thumbnailSize.getWidth() > 0 \&\& thumbnailSize.getHeight() > 0) {\
-                callback.onResult(compositedThumbnail);\
-            } else {\
-                deliverAliceCompositedThumbnail(compositedThumbnail, callback);\
-            }\
-            return;\
-        }\
-        @Nullable Bitmap prefetchedThumbnail = mAlicePrefetchedThumbnails.get(tabId);\
-        if (prefetchedThumbnail != null \&\& !prefetchedThumbnail.isRecycled()) {\
-            if (thumbnailSize.getWidth() > 0 \&\& thumbnailSize.getHeight() > 0) {\
-                callback.onResult(prefetchedThumbnail);\
-            } else {\
-                deliverAliceCompositedThumbnail(prefetchedThumbnail, callback);\
-            }\
+        @Nullable Bitmap cached = getAliceCachedThumbnail(tabId);\
+        if (cached != null) {\
+            callback.onResult(cached);\
             return;\
         }\
         getAliceThumbnailFromDisk(tabId, thumbnailSize, callback, /* prefetch= */ false);\
@@ -738,12 +731,16 @@ sed -i '/^                TaskTraits.USER_VISIBLE_MAY_BLOCK,$/c\
                 TaskTraits.BEST_EFFORT_MAY_BLOCK,\
                 // Alice patch end 0040' "$path1"
 
-# 缩略图解码串行执行，避免多个线程同时分配全尺寸 Bitmap。
+# 卡片解码最多两路，整图请求仍在同一队列串行处理。
 sed -i '/^    private void getJpegForTabNoRefetch($/,/^    }$/c\
     // Alice patch start 0040\
     private void getJpegForTabNoRefetch(\
             int tabId, Size thumbnailSize, Callback<@Nullable Bitmap> callback) {\
-        mAliceThumbnailReadTaskRunner.execute(\
+        boolean useCardRunner = thumbnailSize.getWidth() > 0\
+                \&\& thumbnailSize.getHeight() > 0 \&\& (mAliceCardReadIndex++ \& 1) == 0;\
+        SequencedTaskRunner runner =\
+                useCardRunner ? mAliceCardReadTaskRunner : mAliceThumbnailReadTaskRunner;\
+        runner.execute(\
                 () -> {\
                     Bitmap bitmap = getJpegForTab(tabId, thumbnailSize);\
                     PostTask.postTask(\
