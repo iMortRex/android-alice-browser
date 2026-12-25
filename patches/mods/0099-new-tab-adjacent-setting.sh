@@ -1,5 +1,5 @@
 #!/bin/bash
-# 设置-标签页和标签页分组：控制新标签页是否紧邻当前标签页打开，默认开。
+# 设置-标签页和标签页分组：控制新标签页是否紧邻当前标签页打开，默认关。
 # 需在 0091 之后应用，本补丁只把 0091 的相邻插入行为改成可配置。
 
 set -e
@@ -52,7 +52,7 @@ sed -i '/^    \/\*\* Returns whether the model is currently in the process of cl
     @CalledByNative\
     static boolean isAliceOpenNewTabAdjacentEnabled() {\
         return ChromeSharedPreferences.getInstance()\
-                .readBoolean("alice_open_new_tab_adjacent", true);\
+                .readBoolean("alice_open_new_tab_adjacent", false);\
     }\
     // Alice patch end 0099\
 \
@@ -90,7 +90,7 @@ sed -i '/^        \/\/ Alice patch start 0091$/,/^        \/\/ Alice patch end 0
                         || (ContextUtils.getAppSharedPreferences()\
                                         .getBoolean(\
                                                 "alice_open_new_tab_adjacent",\
-                                                true)\
+                                                false)\
                                 \&\& (type == TabLaunchType.FROM_CHROME_UI\
                                         || type == TabLaunchType.FROM_TAB_SWITCHER_UI)\
                                 \&\& position == TabList.INVALID_TAB_INDEX))\
@@ -153,7 +153,7 @@ sed -i '/^    private static boolean isTabGroupSyncAutoOpenConfigurable(Profile 
         }\
         switchPref.setChecked(\
                 ChromeSharedPreferences.getInstance()\
-                        .readBoolean(ALICE_OPEN_NEW_TAB_ADJACENT, true));\
+                        .readBoolean(ALICE_OPEN_NEW_TAB_ADJACENT, false));\
         switchPref.setOnPreferenceChangeListener(\
                 (preference, newValue) -> {\
                     ChromeSharedPreferences.getInstance()\

@@ -142,12 +142,8 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
                                 if (composited == null) {\
                                     callback.onResult(bitmap);\
                                 } else {\
-                                    mAliceCompositedThumbnails.put(\
-                                            tab.getId(), composited);\
                                     markAliceToolbarComposited(composited);\
-                                    mAliceFreshThumbnailTimes.put(\
-                                            tab.getId(),\
-                                            SystemClock.elapsedRealtime());\
+                                    cacheAliceCapturedThumbnail(tab.getId(), composited);\
                                     bitmap.recycle();\
                                     callback.onResult(composited);\
                                 }\
@@ -159,7 +155,10 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
 ' "$path3"
 
 # 记录刚刚完成的缩略图捕获，入场后刷新卡片时不再重复抓取整页。
-sed -i '/^    private void finishAliceCompositedThumbnail($/,/^        int tabId = tab\.getId();$/ s|^        int tabId = tab\.getId();$|        int tabId = tab.getId();\n        // Alice patch start 0088\n        if (bitmap != null \&\& !(shouldCaptureAliceToolbar() \&\& !toolbarComposed)) {\n            mAliceFreshThumbnailTimes.put(\n                    tabId, SystemClock.elapsedRealtime());\n        }\n        // Alice patch end 0088|' "$path3"
+sed -i '/^        mAliceCompositedThumbnails\.put(tabId, bitmap);$/a\
+        // Alice patch start 0088\
+        mAliceFreshThumbnailTimes.put(tabId, SystemClock.elapsedRealtime());\
+        // Alice patch end 0088' "$path3"
 
 # NativePage 不走 WebContents 的工具栏合成分支；在统一等待者出口前完成合成并写入缓存，
 # 保证 Hub 动画和卡片刷新拿到同一张完整预览，不再出现先无工具栏、后整卡替换的闪动。
@@ -231,7 +230,7 @@ sed -i '/^        mAlicePrefetchedThumbnails\.evictAll();$/a\
         // Alice patch end 0088
 ' "$path3"
 
-sed -i '/^        mAlicePrefetchedThumbnails\.remove(tabId);$/a\
+sed -i '/^        mAliceCompositedThumbnails\.remove(tabId);$/a\
         // Alice patch start 0088\
         mAliceFreshThumbnailTimes.remove(tabId);\
         // Alice patch end 0088

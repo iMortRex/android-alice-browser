@@ -166,6 +166,13 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
         return bitmap != null \&\& !bitmap.isRecycled() ? bitmap : null;\
     }\
 \
+    private void cacheAliceCapturedThumbnail(int tabId, Bitmap bitmap) {\
+        // 两个缓存独立淘汰，新截图不能留下同一标签的旧预取图。\
+        mAlicePrefetchedThumbnails.remove(tabId);\
+        mAliceCompositedThumbnails.put(tabId, bitmap);\
+        finishAlicePendingDiskReads(tabId, bitmap);\
+    }\
+\
     private static class AlicePendingThumbnailRequest {\
         final Size mThumbnailSize;\
         final Callback<@Nullable Bitmap> mCallback;\
@@ -208,6 +215,23 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
     private static final class AliceDiskRead {\
         final List<Callback<@Nullable Bitmap>> callbacks = new ArrayList<>();\
         boolean prefetchOnly;\
+    }\
+\
+    /** 先解绑该标签所有尺寸的旧读盘任务，再通知等待者，避免回调重入和旧图回写。 */\
+    private void finishAlicePendingDiskReads(int tabId, @Nullable Bitmap result) {\
+        if (mAlicePendingDiskThumbnailRequests.isEmpty()) return;\
+        List<Callback<@Nullable Bitmap>> pendingDiskReads = new ArrayList<>();\
+        mAlicePendingDiskThumbnailRequests\
+                .entrySet()\
+                .removeIf(\
+                        entry -> {\
+                            if (entry.getKey().mTabId != tabId) return false;\
+                            pendingDiskReads.addAll(entry.getValue().callbacks);\
+                            return true;\
+                        });\
+        for (Callback<@Nullable Bitmap> pendingDiskRead : pendingDiskReads) {\
+            pendingDiskRead.onResult(result);\
+        }\
     }\
 \
     private void getAliceThumbnailFromDisk(\
@@ -379,15 +403,15 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
             return;\
         }\
         boolean cacheOwnsBitmap = false;\
-        boolean cachedSharedBitmap = false;\
         boolean deliveredSharedBitmap = false;\
-        boolean requiresToolbar = shouldCaptureAliceToolbar();\
+        if (bitmap != null\
+                \&\& (deferCache || returnBitmap)\
+                \&\& (!shouldCaptureAliceToolbar() || toolbarComposed)) {\
+            if (toolbarComposed) markAliceToolbarComposited(bitmap);\
+            cacheAliceCapturedThumbnail(tabId, bitmap);\
+            cacheOwnsBitmap = true;\
+        }\
         if (bitmap != null \&\& deferCache) {\
-            if (!requiresToolbar || toolbarComposed) {\
-                mAliceCompositedThumbnails.put(tabId, bitmap);\
-                cachedSharedBitmap = true;\
-                if (toolbarComposed) markAliceToolbarComposited(bitmap);\
-            }\
             JniUniquePtr<NativeTabContentManager> nativePtr = mNativeTabContentManager;\
             if (nativePtr != null) {\
                 Bitmap nativeCacheBitmap =\
@@ -419,10 +443,6 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
                     durationMs);\
         }\
         if (returnBitmap \&\& bitmap != null) {\
-            if (!cachedSharedBitmap \&\& (!requiresToolbar || toolbarComposed)) {\
-                mAliceCompositedThumbnails.put(tabId, bitmap);\
-                cacheOwnsBitmap = true;\
-            }\
             if (callback != null) {\
                 deliverAliceCompositedThumbnail(bitmap, callback);\
                 deliveredSharedBitmap = true;\
@@ -855,6 +875,14 @@ sed -i '/^            Callback<@Nullable Bitmap> wrappedCallback =$/,/^         
                 aliceToolbarCapture.mPrepared = true;\
             }' "$path1"
 
+# 原生页无需合成底部工具栏时，直接用本次截图更新卡片缓存。
+sed -i '/^        return nativeBitmap;$/i\
+        // Alice patch start 0040\
+        if (!shouldCaptureAliceToolbar()) {\
+            cacheAliceCapturedThumbnail(tab.getId(), nativeBitmap);\
+        }\
+        // Alice patch end 0040' "$path1"
+
 # 删除缩略图时同步移除该标签的合成状态和等待请求。
 sed -i '/^        if (!forceRemoval \&\& !mTabWindowManager\.canTabThumbnailBeDeleted(tabId)) {$/,/^        }$/c\
         if (!forceRemoval \&\& !mTabWindowManager.canTabThumbnailBeDeleted(tabId)) {\
@@ -871,18 +899,7 @@ sed -i '/^        if (!forceRemoval \&\& !mTabWindowManager\.canTabThumbnailBeDe
                 Callback.runNullSafe(request.mCallback, null);\
             }\
         }\
-        List<Callback<@Nullable Bitmap>> pendingDiskReads = new ArrayList<>();\
-        mAlicePendingDiskThumbnailRequests\
-                .entrySet()\
-                .removeIf(\
-                        entry -> {\
-                            if (entry.getKey().mTabId != tabId) return false;\
-                            pendingDiskReads.addAll(entry.getValue().callbacks);\
-                            return true;\
-                        });\
-        for (Callback<@Nullable Bitmap> pendingDiskRead : pendingDiskReads) {\
-            pendingDiskRead.onResult(null);\
-        }\
+        finishAlicePendingDiskReads(tabId, null);\
         // Alice patch end 0040' "$path1"
 
 # 为 JNI 捕获接口增加延迟缓存参数。

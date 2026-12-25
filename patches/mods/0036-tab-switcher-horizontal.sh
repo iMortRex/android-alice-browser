@@ -7,8 +7,6 @@
 #   - 卡片高度 =（标签列表可视区高度 - 顶部工具栏 - 底部控制栏）×
 #     AliceTabStackHelper.CARD_HEIGHT_FRACTION；宽度按当前窗口的网页内容区宽高比计算，
 #     并同时受当前窗口宽度约束，小窗或横屏小窗中宽高会一起等比缩小。
-#   - 普通标签卡片优先使用网页主题色作为背景；主题色是否可用沿用状态栏/工具栏的深浅色
-#     判断（浅色模式排除过亮色，深色模式只接受足够深的颜色），否则使用默认卡片配色。
 #   - 「横向」会把当前标签固定排在最后一张；「横向（不重排标签）」保持标签模型顺序。
 #     中心卡前的卡片按紧凑间距向左堆叠，中心卡后的卡片按大跨度向右展开；
 #     所有卡片左边不会越过屏幕左侧。
@@ -65,10 +63,7 @@ path23="chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser
 path24="chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/MultiThumbnailCardProvider.java"
 path25="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabListObserverManager.java"
 path26="chrome/android/java/src/org/chromium/chrome/browser/hub/HubLayout.java"
-path27="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabProperties.java"
-path28="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabListLayoutDelegate.java"
-path29="chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabThumbnailView.java"
-path30="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabListItemAnimator.java"
+path27="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabListItemAnimator.java"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0036' "$path1"; then
@@ -88,7 +83,6 @@ package org.chromium.chrome.browser.tasks.tab_management;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.content.res.ColorStateList;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
@@ -98,7 +92,6 @@ import android.view.View;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.VelocityTracker;
-import androidx.annotation.ColorInt;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.recyclerview.widget.ItemTouchHelper;
@@ -110,9 +103,7 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tab.TabState;
 import org.chromium.chrome.tab_ui.R;
-import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
 import java.util.ArrayList;
@@ -184,9 +175,6 @@ public final class AliceTabStackHelper {
 
     /** 小窗中再缩小一档，避免卡片贴近可用区域边缘。 */
     private static final float COMPACT_CARD_HEIGHT_FRACTION = 0.80f;
-
-    /** 与 0092 的深色模式网页主题色亮度上限保持一致。 */
-    private static final float MAX_NIGHT_WEB_THEME_LIGHTNESS = 0.30f;
 
     /** 拖动一张卡片所需的位移。 */
     private static final float SCROLL_STEP_FRACTION = 0.5f;
@@ -367,101 +355,6 @@ public final class AliceTabStackHelper {
     /** @return 当前样式是否允许把激活标签移动到模型末尾。 */
     public static boolean shouldReorderTabs() {
         return getStyle() != STYLE_HORIZONTAL_NO_REORDER;
-    }
-
-    /**
-     * @return 横向普通标签卡片背景色：网页主题色通过当前深浅色模式判断时优先使用，
-     *         否则沿用默认背景色。
-     */
-    public static @ColorInt int resolveHorizontalCardBackgroundColor(
-            android.content.Context context,
-            boolean isIncognito,
-            boolean isTabGroup,
-            @ColorInt int webThemeColor,
-            @ColorInt int defaultColor) {
-        if (!shouldUseHorizontalWebThemeColor(
-                context, isIncognito, isTabGroup, webThemeColor)) {
-            return defaultColor;
-        }
-        return org.chromium.ui.util.ColorUtils.getOpaqueColor(webThemeColor);
-    }
-
-    /**
-     * @return 横向普通标签卡片文字颜色：使用网页主题色时按背景明暗选择对比色。
-     */
-    public static @ColorInt int resolveHorizontalCardForegroundColor(
-            android.content.Context context,
-            boolean isIncognito,
-            boolean isTabGroup,
-            @ColorInt int webThemeColor,
-            @ColorInt int defaultColor) {
-        if (!shouldUseHorizontalWebThemeColor(
-                context, isIncognito, isTabGroup, webThemeColor)) {
-            return defaultColor;
-        }
-        return getHorizontalThemeForegroundColor(webThemeColor);
-    }
-
-    /**
-     * @return 横向普通标签卡片图标颜色：使用网页主题色时按背景明暗选择对比色。
-     */
-    public static ColorStateList resolveHorizontalCardForegroundTintList(
-            android.content.Context context,
-            boolean isIncognito,
-            boolean isTabGroup,
-            @ColorInt int webThemeColor,
-            ColorStateList defaultTintList) {
-        if (!shouldUseHorizontalWebThemeColor(
-                context, isIncognito, isTabGroup, webThemeColor)) {
-            return defaultTintList;
-        }
-        return ColorStateList.valueOf(getHorizontalThemeForegroundColor(webThemeColor));
-    }
-
-    public static boolean shouldUseHorizontalWebThemeColor(
-            android.content.Context context,
-            boolean isIncognito,
-            boolean isTabGroup,
-            @ColorInt int webThemeColor) {
-        if (isIncognito
-                || isTabGroup
-                || getEffectiveStyle() != STYLE_HORIZONTAL
-                || webThemeColor == android.graphics.Color.TRANSPARENT) {
-            return false;
-        }
-        if (org.chromium.ui.util.ColorUtils.inNightMode(context)) {
-            return org.chromium.ui.util.ColorUtils.getLightnessForColor(webThemeColor)
-                    <= MAX_NIGHT_WEB_THEME_LIGHTNESS;
-        }
-        return !org.chromium.ui.util.ColorUtils.isThemeColorTooBright(webThemeColor);
-    }
-
-    private static @ColorInt int getHorizontalThemeForegroundColor(@ColorInt int webThemeColor) {
-        return org.chromium.ui.util.ColorUtils.shouldUseLightForegroundOnBackground(webThemeColor)
-                ? android.graphics.Color.WHITE
-                : android.graphics.Color.BLACK;
-    }
-
-    /** @return 网页主题色；后台标签优先直接读取 WebContents，避免 Tab 缓存尚未同步。 */
-    public static @ColorInt int getTabThemeColor(@Nullable Tab tab) {
-        if (tab == null
-                || tab.isIncognito()
-                || !tab.isThemingAllowed()
-                || tab.isNativePage()) {
-            return TabState.UNSPECIFIED_THEME_COLOR;
-        }
-        @Nullable WebContents webContents = tab.getWebContents();
-        final @ColorInt int webThemeColor =
-                webContents != null
-                        ? webContents.getThemeColor()
-                        : TabState.UNSPECIFIED_THEME_COLOR;
-        final @ColorInt int themeColor =
-                webThemeColor != TabState.UNSPECIFIED_THEME_COLOR
-                        ? webThemeColor
-                        : tab.getThemeColor();
-        return themeColor == TabState.UNSPECIFIED_THEME_COLOR
-                ? TabState.UNSPECIFIED_THEME_COLOR
-                : themeColor;
     }
 
     /** @return Hub 预览动画时长；默认样式保持上游时长。 */
@@ -5654,7 +5547,7 @@ sed -i '/^    public boolean animateAdd(ViewHolder holder) {$/,/^    }$/ s|^    
             dispatchAddFinished(holder);\
             return false;\
         }\
-        // Alice patch end 0036|' "$path30"
+        // Alice patch end 0036|' "$path27"
 
 # 入场布局已将当前卡放到中心，不能再从删除前的旧坐标平移回来。
 sed -i '/^    public boolean animateMove(ViewHolder holder, int fromX, int fromY, int toX, int toY) {$/,/^    }$/ s|^        endAnimation(holder);$|        endAnimation(holder);\
@@ -5663,7 +5556,7 @@ sed -i '/^    public boolean animateMove(ViewHolder holder, int fromX, int fromY
             dispatchMoveFinished(holder);\
             return false;\
         }\
-        // Alice patch end 0036|' "$path30"
+        // Alice patch end 0036|' "$path27"
 
 sed -i '/^        mObserverManager.addTabGroupObserver(tabModel);$/a\
         // Alice patch start 0036\
@@ -5978,144 +5871,6 @@ sed -i '/^    void setTabActionState(@TabActionState int tabActionState) {$/i\
 sed -i 's|^            if (sizeChanged) {$|            if (sizeChanged\n                    // Alice patch start 0036\n                    \&\& AliceTabStackHelper.getEffectiveStyle()\n                            != AliceTabStackHelper.STYLE_HORIZONTAL\n                    // Alice patch end 0036\n            ) {|' "$path18"
 
 sed -i '/^    public static void bindTab(/,/^    }$/ s|^        assertNonNull(propertyKey);$|&\n        // Alice patch start 0036\n        if (propertyKey == TabProperties.TAB_ACTION_STATE\n                \&\& AliceTabStackHelper.getEffectiveStyle()\n                        != AliceTabStackHelper.STYLE_HORIZONTAL) {\n            AliceTabStackHelper.resetCardTransform(view);\n        }\n        // Alice patch end 0036|' "$path18"
-
-# 横向普通标签卡片优先使用网页主题色；没有主题色时沿用原有默认背景。
-sed -i '/^    private static void updateColor($/,/^            @Nullable @TabGroupColorId Integer colorId) {$/c\
-    // Alice patch start 0036\
-    private static void updateColor(\
-            ViewLookupCachingFrameLayout rootView,\
-            boolean isIncognito,\
-            boolean isSelected,\
-            @Nullable @TabGroupColorId Integer colorId,\
-            @ColorInt int themeColor) {\
-    // Alice patch end 0036
-' "$path18"
-
-sed -i '/^                    model\.get(TabProperties\.TAB_GROUP_CARD_COLOR));$/c\
-                    // Alice patch start 0036\
-                    model.get(TabProperties.TAB_GROUP_CARD_COLOR),\
-                    model.get(TabProperties.THEME_COLOR)\
-                    // Alice patch end 0036\
-            );
-' "$path18"
-
-sed -i 's#^        } else if (TabProperties\.IS_SELECTED == propertyKey) {$#        } else if (TabProperties.IS_SELECTED == propertyKey\
-                // Alice patch start 0036\
-                || TabProperties.THEME_COLOR == propertyKey\
-                // Alice patch end 0036\
-        ) {#' "$path18"
-
-sed -i '/^                        cardView\.getContext(), isIncognito, backgroundColor));$/c\
-                        cardView.getContext(),\
-                        isIncognito,\
-                        // Alice patch start 0036\
-                        AliceTabStackHelper.resolveHorizontalCardBackgroundColor(\
-                                cardView.getContext(),\
-                                isIncognito, colorId != null, themeColor, backgroundColor)\
-                        // Alice patch end 0036\
-                ));
-' "$path18"
-
-sed -i '/^        titleView\.setTextColor($/,/^                        titleView\.getContext(), isIncognito, isSelected, colorId));$/c\
-        // Alice patch start 0036\
-        @ColorInt int aliceTitleColor =\
-                AliceTabStackHelper.resolveHorizontalCardForegroundColor(\
-                        titleView.getContext(),\
-                        isIncognito,\
-                        colorId != null,\
-                        themeColor,\
-                        TabCardThemeUtil.getTitleTextColor(\
-                                titleView.getContext(), isIncognito, isSelected, colorId));\
-        titleView.setTextColor(aliceTitleColor);\
-        // Alice patch end 0036
-' "$path18"
-
-sed -i '/^        alertIndicator\.setImageTintList($/,/^                        alertIndicator\.getContext(), isIncognito, isSelected));$/c\
-        // Alice patch start 0036\
-        alertIndicator.setImageTintList(\
-                AliceTabStackHelper.resolveHorizontalCardForegroundTintList(\
-                        alertIndicator.getContext(),\
-                        isIncognito,\
-                        colorId != null,\
-                        themeColor,\
-                        TabCardThemeUtil.getAlertIndicatorColorStateList(\
-                                alertIndicator.getContext(), isIncognito, isSelected)));\
-        // Alice patch end 0036
-' "$path18"
-
-sed -i '/^    private static void updateThumbnail($/i\
-    // Alice patch start 0036\
-    /**\
-     * 横向普通标签有可用网页主题色时，同步缩略图占位背景和图标对比色；否则清理覆盖值。\
-     */\
-    private static void updateAliceThemePlaceholder(\
-            TabThumbnailView thumbnail,\
-            boolean isIncognito,\
-            boolean isTabGroup,\
-            @ColorInt int themeColor) {\
-        final Context context = thumbnail.getContext();\
-        if (!AliceTabStackHelper.shouldUseHorizontalWebThemeColor(\
-                context, isIncognito, isTabGroup, themeColor)) {\
-            thumbnail.setAliceThemePlaceholderColors(null, null);\
-            return;\
-        }\
-        thumbnail.setAliceThemePlaceholderColors(\
-                AliceTabStackHelper.resolveHorizontalCardBackgroundColor(\
-                        context,\
-                        isIncognito,\
-                        isTabGroup,\
-                        themeColor,\
-                        android.graphics.Color.TRANSPARENT),\
-                AliceTabStackHelper.resolveHorizontalCardForegroundColor(\
-                        context,\
-                        isIncognito,\
-                        isTabGroup,\
-                        themeColor,\
-                        android.graphics.Color.TRANSPARENT));\
-    }\
-    // Alice patch end 0036\
-\
-' "$path18"
-
-sed -i '/^        thumbnail\.updateThumbnailPlaceholder($/i\
-        // Alice patch start 0036\
-        updateAliceThemePlaceholder(\
-                thumbnail,\
-                model.get(TabProperties.IS_INCOGNITO),\
-                model.get(TabProperties.TAB_GROUP_CARD_COLOR) != null,\
-                model.get(TabProperties.THEME_COLOR));\
-        // Alice patch end 0036\
-' "$path18"
-
-sed -i '/^        thumbnail\.updateThumbnailPlaceholder(isIncognito, isSelected, colorId);$/c\
-        // Alice patch start 0036\
-        updateAliceThemePlaceholder(\
-                thumbnail, isIncognito, colorId != null, themeColor);\
-        thumbnail.updateThumbnailPlaceholder(isIncognito, isSelected, colorId);\
-        // Alice patch end 0036
-' "$path18"
-
-sed -i 's#^                || TabProperties\.TAB_GROUP_CARD_COLOR == propertyKey) {$#                || TabProperties.TAB_GROUP_CARD_COLOR == propertyKey\
-                // Alice patch start 0036\
-                || TabProperties.THEME_COLOR == propertyKey\
-                // Alice patch end 0036\
-        ) {#' "$path18"
-
-sed -i '/^                    \.setTabActionButtonTint($/,/^                                    model\.get(TabProperties\.TAB_GROUP_CARD_COLOR)));$/c\
-            // Alice patch start 0036\
-                    .setTabActionButtonTint(\
-                            AliceTabStackHelper.resolveHorizontalCardForegroundTintList(\
-                                    view.getContext(),\
-                                    isIncognito,\
-                                    model.get(TabProperties.TAB_GROUP_CARD_COLOR) != null,\
-                                    model.get(TabProperties.THEME_COLOR),\
-                                    TabCardThemeUtil.getActionButtonTintList(\
-                                            view.getContext(),\
-                                            isIncognito,\
-                                            isSelected,\
-                                            model.get(TabProperties.TAB_GROUP_CARD_COLOR))));\
-            // Alice patch end 0036
-' "$path18"
 
 sed -i '/^    public static void onViewRecycled(PropertyModel model, View view) {$/a\
         // Alice patch start 0036\
@@ -7265,92 +7020,3 @@ sed -i '/^    private void hideCurrentTab() {$/i\
     // Alice patch end 0036\
 \
 ' "$path26"
-
-# ---------- 17) TabThumbnailView：横向网页主题色覆盖缩略图占位背景 ----------
-sed -i '/^    private final Paint mPaint;$/a\
-    // Alice patch start 0036\
-    private @Nullable Integer mAliceThemePlaceholderBackgroundColor;\
-    private @Nullable Integer mAliceThemePlaceholderForegroundColor;\
-    // Alice patch end 0036\
-' "$path29"
-
-sed -i '/^    public void updateThumbnailPlaceholder($/i\
-    // Alice patch start 0036\
-    public void setAliceThemePlaceholderColors(\
-            @Nullable Integer backgroundColor, @Nullable Integer foregroundColor) {\
-        mAliceThemePlaceholderBackgroundColor = backgroundColor;\
-        mAliceThemePlaceholderForegroundColor = foregroundColor;\
-    }\
-    // Alice patch end 0036\
-\
-' "$path29"
-
-sed -i '/^        mBackgroundDrawable\.setColor($/,/^                        getContext(), isIncognito, isSelected \&\& !isThumbnailLoading(), colorId));$/c\
-        // Alice patch start 0036\
-        int placeholderColor =\
-                TabCardThemeUtil.getMiniThumbnailPlaceholderColor(\
-                        getContext(), isIncognito, isSelected \&\& !isThumbnailLoading(), colorId);\
-        mBackgroundDrawable.setColor(\
-                mAliceThemePlaceholderBackgroundColor != null\
-                        ? mAliceThemePlaceholderBackgroundColor\
-                        : placeholderColor);\
-        // Alice patch end 0036
-' "$path29"
-
-sed -i 's|^        mIconColor = newColor;$|        // Alice patch start 0036\n        mIconColor =\n                mAliceThemePlaceholderForegroundColor != null\n                        ? mAliceThemePlaceholderForegroundColor\n                        : newColor;\n        // Alice patch end 0036|' "$path29"
-
-# ---------- 18) 横向卡片：保存并实时更新网页主题色 ----------
-sed -i '/^    public static final WritableObjectPropertyKey<String> TITLE = new WritableObjectPropertyKey<>();$/a\
-    // Alice patch start 0036\
-    /** Web page theme color; transparent when the page has no theme color. */\
-    public static final WritableIntPropertyKey THEME_COLOR = new WritableIntPropertyKey();\
-    // Alice patch end 0036\
-' "$path27"
-
-sed -i '/^    private static final PropertyKey\[\] COMMON_KEYS_TAB_AND_GROUP_GRID =$/,/^            };$/ s#^                TITLE,$#                TITLE,\
-                // Alice patch start 0036\
-                THEME_COLOR,\
-                // Alice patch end 0036#' "$path27"
-
-sed -i '/^        mObserverManager\.addTabObserver(tab);$/a\
-        // Alice patch start 0036\
-        if (!mInBatchReset) {\
-            @Nullable PropertyModel model = getModelFromTabId(tab.getId());\
-            if (model != null) {\
-                model.set(\
-                        TabProperties.THEME_COLOR,\
-                        AliceTabStackHelper.getTabThemeColor(tab));\
-            }\
-        }\
-        // Alice patch end 0036\
-' "$path8"
-
-sed -i '/^                        \.with(TabProperties\.IS_INCOGNITO, tab\.isIncognito())$/a\
-                        // Alice patch start 0036\
-                        .with(\
-                                TabProperties.THEME_COLOR,\
-                                AliceTabStackHelper.getTabThemeColor(tab))\
-                        // Alice patch end 0036\
-' "$path8"
-
-sed -i '/^        model\.set(TabProperties\.IS_PINNED, tab\.getIsPinned());$/a\
-        // Alice patch start 0036\
-        model.set(\
-                TabProperties.THEME_COLOR,\
-                AliceTabStackHelper.getTabThemeColor(tab));\
-        // Alice patch end 0036\
-' "$path8"
-
-sed -i '/^    public void onDidStartNavigationInPrimaryMainFrame(/,/^    }$/ s|^    }$|    }\
-\
-    // Alice patch start 0036\
-    @Override\
-    public void onDidChangeThemeColor(Tab tab, int color) {\
-        if (!mMediator.isTrackingTabs()) return;\
-        @Nullable PropertyModel model = getModelFromTabId(tab.getId());\
-        if (model == null) return;\
-        model.set(\
-                TabProperties.THEME_COLOR,\
-                AliceTabStackHelper.getTabThemeColor(tab));\
-    }\
-    // Alice patch end 0036|' "$path28"
