@@ -127,12 +127,65 @@ sed -i '/^        boolean isOverSwipeThreshold = Math\.abs(dX) >= mSwipeToDismis
     // Alice patch end 0112
 ' "$path3"
 
-# 松手时已经确认会滑出，在退场动画启动前立即触发一次震动。
+# 记录横向当前手势对应的卡片，避免恢复动画被重选后重复震动。
+sed -i '/^    private boolean mAliceSwipeRecoveryStarted;$/a\
+    // Alice patch start 0112\
+    private @Nullable View mAliceSwipeHapticView;\
+    private boolean mAliceSwipeHapticPlayed;\
+    // Alice patch end 0112
+' "$path4"
+
+sed -i '/^            mAliceSwipePosition = viewHolder\.getBindingAdapterPosition();$/a\
+            // Alice patch start 0112\
+            if (mAliceSwipeHapticView != viewHolder.itemView) {\
+                mAliceSwipeHapticView = viewHolder.itemView;\
+                mAliceSwipeHapticPlayed = false;\
+            }\
+            // Alice patch end 0112
+' "$path4"
+
+# 松手时已经确认会滑出，在退场动画启动前触发；同一卡片只触发一次。
 sed -i '/^            mAliceSwipeRecoveryStarted = true;$/a\
             // Alice patch start 0112\
-            if (animationType\
-                    == ItemTouchHelper.ANIMATION_TYPE_SWIPE_SUCCESS) {\
-                mTabSwipeHandler.performSwipeHapticFeedback(recyclerView);\
+            if (animationType == ItemTouchHelper.ANIMATION_TYPE_SWIPE_SUCCESS\
+                    \&\& !mAliceSwipeHapticPlayed) {\
+                @Nullable View aliceHapticView = mAliceSwipeHapticView;\
+                mTabSwipeHandler.performSwipeHapticFeedback(\
+                        aliceHapticView != null\
+                                ? aliceHapticView\
+                                : recyclerView);\
+                mAliceSwipeHapticPlayed = true;\
             }\
+            // Alice patch end 0112
+' "$path4"
+
+sed -i '/^        mAliceSwipePosition = RecyclerView\.NO_POSITION;$/a\
+        // Alice patch start 0112\
+        if (mAliceSwipeHapticView == viewHolder.itemView) {\
+            mAliceSwipeHapticView = null;\
+            mAliceSwipeHapticPlayed = false;\
+        }\
+        // Alice patch end 0112
+' "$path4"
+
+sed -i '/^        AliceTabStackHelper\.onSwipeCleared(recyclerView);$/a\
+        // Alice patch start 0112\
+        if (mAliceSwipeHapticView == viewHolder.itemView\
+                \&\& mAliceRecoverAnimationType\
+                        == ItemTouchHelper.ANIMATION_TYPE_SWIPE_CANCEL) {\
+            mAliceSwipeHapticView = null;\
+            mAliceSwipeHapticPlayed = false;\
+        }\
+        // Alice patch end 0112
+' "$path4"
+
+# 横向样式只保留松手确认时的震动，不再沿用默认样式的阈值震动。
+sed -i '/^            mTabSwipeHandler\.onChildDrawSwipe(viewHolder, dX);$/c\
+            // Alice patch start 0112\
+            mTabSwipeHandler.onChildDrawSwipe(\
+                    viewHolder,\
+                    AliceTabStackHelper.isStackLayout(recyclerView)\
+                            ? 0f\
+                            : dX);\
             // Alice patch end 0112
 ' "$path4"
