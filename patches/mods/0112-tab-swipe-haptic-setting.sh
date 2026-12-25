@@ -1,6 +1,7 @@
 #!/bin/bash
 # 设置-标签页和标签页分组：控制标签管理页滑动关闭时的震动，默认开。
-# 开启时横向样式上滑卡片使用和默认样式相同的震动；关闭时两种样式都不震动。
+# 开启时横向样式松手确认滑出卡片立即触发与默认样式相同的震动；关闭时两种样式都不震动。
+# 需在 0036 和 0109 之后应用。
 
 set -e
 
@@ -24,7 +25,7 @@ sed -i 's|^</PreferenceScreen>$|    <!-- Alice patch start 0112 -->\
         android:order="7"\
         android:persistent="false"\
         android:title="Swipe vibration in tab management"\
-        android:summary="When on, swiping up in the horizontal style uses the same vibration as the default view. When off, swipe vibration is disabled in both styles." />\
+        android:summary="When on, confirming that a horizontal-style card will be dismissed triggers the same vibration as the default view. When off, swipe vibration is disabled in both styles." />\
     <!-- Alice patch end 0112 -->\
 \
 </PreferenceScreen>|' "$path1"
@@ -65,14 +66,15 @@ sed -i '/^    private static boolean isTabGroupSyncAutoOpenConfigurable(Profile 
         switchPref.setOrder(7);\
         switchPref.setTitle("Swipe vibration in tab management");\
         switchPref.setSummary(\
-                "When on, swiping up in the horizontal style uses the same vibration as the"\
+                "When on, confirming that a horizontal-style card will be dismissed triggers"\
+                        + " the same vibration as the"\
                         + " default view. When off, swipe vibration is disabled in both styles.");\
         String aliceLanguage =\
                 getResources().getConfiguration().getLocales().get(0).getLanguage();\
         if ("zh".equals(aliceLanguage)) {\
             switchPref.setTitle("标签管理页滑动震动");\
             switchPref.setSummary(\
-                    "开启后，横向样式上滑卡片时使用与默认样式相同的震动；"\
+                    "开启后，松手确认会滑掉横向样式卡片时立即触发与默认样式相同的震动；"\
                             + "关闭后会同时关闭横向和默认样式的滑动震动。");\
         }\
         switchPref.setChecked(\
@@ -108,44 +110,29 @@ sed -i '/^        boolean isOverSwipeThreshold = Math\.abs(dX) >= mSwipeToDismis
     }\
 \
     // Alice patch start 0112\
-    public void onChildDrawUpSwipe(\
-            RecyclerView.ViewHolder viewHolder, @Px float dY, @Px float thresholdPx) {\
-        updateSwipeHapticFeedback(viewHolder, Math.abs(dY) >= thresholdPx);\
-    }\
-\
     private void updateSwipeHapticFeedback(\
             RecyclerView.ViewHolder viewHolder, boolean isOverSwipeThreshold) {\
-        if (isOverSwipeThreshold\
-                \&\& !mIsSwipingToDismiss\
-                \&\& org.chromium.base.ContextUtils.getAppSharedPreferences()\
-                        .getBoolean(ALICE_TAB_SWIPE_HAPTIC, true)) {\
-            viewHolder.itemView.performHapticFeedback(\
-                    HapticFeedbackConstants.LONG_PRESS);\
+        if (isOverSwipeThreshold \&\& !mIsSwipingToDismiss) {\
+            performSwipeHapticFeedback(viewHolder.itemView);\
         }\
         mIsSwipingToDismiss = isOverSwipeThreshold;\
+    }\
+\
+    void performSwipeHapticFeedback(View view) {\
+        if (org.chromium.base.ContextUtils.getAppSharedPreferences()\
+                .getBoolean(ALICE_TAB_SWIPE_HAPTIC, true)) {\
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);\
+        }\
     }\
     // Alice patch end 0112
 ' "$path3"
 
-# 横向样式按自身的上滑关闭阈值触发触觉反馈。
-sed -i '/^        if (actionState == ItemTouchHelper\.ACTION_STATE_SWIPE) {$/,/^            return;$/c\
-        if (actionState == ItemTouchHelper.ACTION_STATE_SWIPE) {\
+# 松手时已经确认会滑出，在退场动画启动前立即触发一次震动。
+sed -i '/^            mAliceSwipeRecoveryStarted = true;$/a\
             // Alice patch start 0112\
-            if (AliceTabStackHelper.isStackLayout(recyclerView)) {\
-                final float aliceSwipeThresholdPx =\
-                        AliceTabStackHelper.shouldCommitFastUpSwipe(recyclerView)\
-                                ? AliceTabStackHelper.getFastSwipeMinDistancePx(\
-                                        recyclerView)\
-                                : ALICE_STACK_SWIPE_THRESHOLD_DP\
-                                        * recyclerView\
-                                                .getResources()\
-                                                .getDisplayMetrics()\
-                                                .density;\
-                mTabSwipeHandler.onChildDrawUpSwipe(\
-                        viewHolder, dY, aliceSwipeThresholdPx);\
-            } else {\
-                mTabSwipeHandler.onChildDrawSwipe(viewHolder, dX);\
+            if (animationType\
+                    == ItemTouchHelper.ANIMATION_TYPE_SWIPE_SUCCESS) {\
+                mTabSwipeHandler.performSwipeHapticFeedback(recyclerView);\
             }\
-            // Alice patch end 0112\
-            return;\
+            // Alice patch end 0112
 ' "$path4"
