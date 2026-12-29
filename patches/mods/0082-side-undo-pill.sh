@@ -462,16 +462,23 @@ sed -i '/^            mActionButtonView\.setContentDescription(snackbar\.getActi
             }\
             // Alice patch end 0082' "$path1"
 
-# 撤销胶囊使用固定的 Surface Bright 资源，其他 Snackbar 保持默认背景色。
+# 撤销胶囊深色背景与翻译气泡一致，其他 Snackbar 保持默认背景色。
 sed -i '/^        mBackgroundColor = calculateBackgroundColor(mContainerView, snackbar);$/a\
         // Alice patch start 0082\
         if (isAliceActionOnlyUndoSnackbar()) {\
+            boolean aliceDarkMode =\
+                    (mContainerView.getResources().getConfiguration().uiMode\
+                                    \& android.content.res.Configuration\
+                                            .UI_MODE_NIGHT_MASK)\
+                            == android.content.res.Configuration.UI_MODE_NIGHT_YES;\
             mBackgroundColor =\
-                    mContainerView\
-                            .getContext()\
-                            .getColor(\
-                                    org.chromium.components.browser_ui.styles.R.color\
-                                            .alice_fixed_browser_surface_bright);\
+                    aliceDarkMode\
+                            ? 0xFF2D2D2D\
+                            : mContainerView\
+                                    .getContext()\
+                                    .getColor(\
+                                            org.chromium.components.browser_ui.styles.R.color\
+                                                    .alice_fixed_browser_surface_bright);\
         }\
         // Alice patch end 0082\
 ' "$path1"

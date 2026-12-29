@@ -10,6 +10,7 @@ path3="chrome/browser/ui/android/toolbar/java/res/xml/address_bar_settings.xml"
 path4="chrome/browser/ui/android/toolbar/java/src/org/chromium/chrome/browser/toolbar/settings/AddressBarSettingsFragment.java"
 path5="chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/UrlBarData.java"
 path6="chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarMediator.java"
+path7="chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/LocationBarPhone.java"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0093' "$path1"; then
@@ -468,6 +469,13 @@ sed -i '/^    \/\*\* Represents an empty URL bar\. \*\/$/i\
 
 sed -i '/^    public static void setShouldShowUrlForTesting(boolean shouldShow) {$/i\
     // Alice patch start 0093\
+    static final class AliceSearchData extends UrlBarData {\
+        AliceSearchData(GURL url, String query) {\
+            // No host range: show the query from the beginning, including any slashes.\
+            super(url, query, 0, 0, url.getSpec());\
+        }\
+    }\
+\
     public static boolean isAliceSearchDisplayEnabled() {\
         return ChromeSharedPreferences.getInstance()\
                 .readBoolean(ALICE_SEARCH_DISPLAY_ENABLED_PREF, true);\
@@ -744,22 +752,54 @@ sed -i '/^        mLocationBarDataProvider\.removeObserver(this);$/a\
         // Alice patch end 0093\
 ' "$path6"
 
-sed -i '/^    \/\* package \*\/ void setUrl(GURL currentUrl, UrlBarData urlBarData) {$/i\
-    // Alice patch start 0093\
-    private UrlBarData maybeShowAliceSearchText(GURL currentUrl, UrlBarData urlBarData) {\
+sed -i '/^    \/\* package \*\/ void setUrl(GURL currentUrl, UrlBarData urlBarData) {$/,/^    }$/ {
+    /^        if (mCurrentInput != null) {$/,/^        }$/ {
+        /^        }$/a\
+        // Alice patch start 0093\
         String query =\
                 UrlBarData.getAliceSearchDisplayText(\
                         mTemplateUrlServiceSupplier.get(), currentUrl);\
-        return query == null\
-                ? urlBarData\
-                : UrlBarData.forUrlAndText(currentUrl, query, currentUrl.getSpec());\
-    }\
-    // Alice patch end 0093\
-' "$path6"
+        if (query != null) urlBarData = new UrlBarData.AliceSearchData(currentUrl, query);\
+        // Alice patch end 0093
+    }
+}' "$path6"
 
-sed -i 's|^        setUrlBarText(urlBarData, ScrollType\.SCROLL_TO_TLD, TextSelection\.SELECT_ALL);$|        // Alice patch start 0093\
-        setUrlBarText(\
-                maybeShowAliceSearchText(currentUrl, urlBarData),\
-                ScrollType.SCROLL_TO_TLD,\
-                TextSelection.SELECT_ALL);\
-        // Alice patch end 0093|' "$path6"
+# ---------- 手机地址栏：搜索词放不下时，图标和文字一起靠左 ----------
+# 等到算出可用宽度再决定是否启用居中约束，避免每次测量来回切换布局。
+sed -i '/^            boolean shouldCenter = shouldCenterUrlAndStatus();$/,/^                updateUrlBarWidth(widthMeasureSpec, heightMeasureSpec);$/c\
+            // Alice patch start 0093\
+            if (isToolbarUiRefactorEnabled() || wasCentering) {\
+                updateUrlBarWidth(widthMeasureSpec, heightMeasureSpec, shouldCenterUrlAndStatus());\
+            // Alice patch end 0093
+' "$path7"
+
+sed -i '/^    private void updateUrlBarWidth(int widthMeasureSpec, int heightMeasureSpec) {$/,/^    }$/ {
+    /^    private void updateUrlBarWidth(int widthMeasureSpec, int heightMeasureSpec) {$/c\
+    // Alice patch start 0093\
+    private void updateUrlBarWidth(\
+            int widthMeasureSpec, int heightMeasureSpec, boolean shouldCenter) {\
+    // Alice patch end 0093
+    /^        if (mIsCenteringApplied) {$/c\
+        // Alice patch start 0093\
+        int finalUrlWidth = 0;\
+        boolean fitsInCenteringSpace = false;\
+        if (shouldCenter) {\
+        // Alice patch end 0093
+    /^            boolean fitsInCenteringSpace = desiredUrlWidth <= maxUrlWidth;$/,/^        }$/c\
+            // Alice patch start 0093\
+            fitsInCenteringSpace = desiredUrlWidth <= maxUrlWidth;\
+            if (!fitsInCenteringSpace\
+                    && mUrlCoordinator != null\
+                    && mUrlCoordinator.getUrlBarData() instanceof UrlBarData.AliceSearchData) {\
+                shouldCenter = false;\
+            }\
+            finalUrlWidth = Math.min(desiredUrlWidth, maxUrlWidth);\
+        }\
+        if (shouldCenter != mIsCenteringApplied) {\
+            mIsCenteringApplied = shouldCenter;\
+            setCenteringUrlAndStatusConstraints(shouldCenter);\
+        }\
+        updateUrlBarCenteringProperties(\
+                shouldCenter, fitsInCenteringSpace, finalUrlWidth, urlBarLayoutParams);\
+        // Alice patch end 0093
+}' "$path7"
