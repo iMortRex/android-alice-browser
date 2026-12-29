@@ -457,26 +457,23 @@ import android.animation.Animator;\
 import android.animation.AnimatorListenerAdapter;\
 import android.animation.ValueAnimator;\
 import android.app.AppOpsManager;\
-import android.content.res.ColorStateList;\
 import android.graphics.Canvas;\
 import android.graphics.Outline;\
 import android.graphics.Paint;\
 import android.graphics.PixelFormat;\
 import android.graphics.RectF;\
 import android.graphics.SurfaceTexture;\
-import android.graphics.drawable.GradientDrawable;\
 import android.hardware.display.DisplayManager;\
 import android.provider.Settings;\
 import android.view.Gravity;\
 import android.view.MotionEvent;\
-import android.view.ScaleGestureDetector;\
 import android.view.TextureView;\
 import android.view.ViewConfiguration;\
 import android.view.ViewOutlineProvider;\
 import android.view.animation.PathInterpolator;\
 import android.widget.FrameLayout;\
 import android.widget.ImageButton;\
-import android.widget.SeekBar;\
+import android.widget.ProgressBar;\
 import androidx.appcompat.app.AlertDialog;\
 import org.chromium.base.ActivityState;\
 import org.chromium.base.ApplicationStatus;\
@@ -930,7 +927,6 @@ sed -i '/^    private @Nullable Rational mAspectRatio;$/a\
             card.removeCallbacks(mAliceCheckPlayer);\
             card.removeCallbacks(card.mRefreshDisplay);\
             card.removeCallbacks(card.mVerifyDisplay);\
-            card.removeCallbacks(card.mRefreshShadow);\
             card.hideControls();\
             card.clearReveal();\
             card.setVisibility(View.GONE);\
@@ -962,28 +958,37 @@ sed -i '/^    private @Nullable Rational mAspectRatio;$/a\
         p.y = bounds.top;\
         p.width = bounds.width();\
         p.height = bounds.height();\
-        card.updateShadow(manager);\
         try {\
             manager.updateViewLayout(card.mFrame, p);\
+            card.updateShadow(manager);\
         } catch (IllegalArgumentException | SecurityException e) {\
             if (mAliceReturning) finishAliceReturn();\
             else dismissAliceWindow();\
         }\
     }\
 \
-    private Rect aliceFloatingBounds(float cx, float cy, float requestedWidth) {\
+    private float aliceFloatingWidth(float requestedWidth) {\
         float ratio = (float) mAliceSource.width() / mAliceSource.height();\
-        int max = Math.max(1, Math.min(mAliceSafe.width(), Math.round(mAliceSafe.height() * ratio)));\
-        int w = Math.min(max, Math.max(aliceDp(156), Math.round(requestedWidth)));\
-        int h = Math.max(1, Math.round(w / ratio));\
-        int y = Math.max(mAliceSafe.top, Math.min(mAliceSafe.bottom - h, Math.round(cy - h / 2f)));\
-        Rect range = new Rect(mAliceSafe.left + aliceDp(6), y, mAliceSafe.right - aliceDp(6), y + h);\
-        if (w > range.width() && range.width() > 0) {\
-            w = range.width();\
-            h = Math.max(1, Math.round(w / ratio));\
-        }\
-        int x = Math.max(range.left, Math.min(range.right - w, Math.round(cx - w / 2f)));\
-        return new Rect(x, y, x + w, y + h);\
+        int available = mAliceSafe.width() - 2 * aliceDp(6);\
+        int max = Math.max(1, Math.min(available, Math.round(mAliceSafe.height() * ratio)));\
+        return Math.min(max, Math.max(aliceDp(156), requestedWidth));\
+    }\
+\
+    private void placeAliceWindow(Rect out, float x, float y, float anchorX, float anchorY, float width) {\
+        int w = Math.round(width);\
+        int h = Math.max(1, Math.min(mAliceSafe.height(),\
+                Math.round((float) w * mAliceSource.height() / mAliceSource.width())));\
+        int inset = Math.min(aliceDp(6), (mAliceSafe.width() - w) / 2);\
+        int left = Math.max(mAliceSafe.left + inset,\
+                Math.min(mAliceSafe.right - inset - w, Math.round(x - anchorX * w)));\
+        int top = Math.max(mAliceSafe.top, Math.min(mAliceSafe.bottom - h, Math.round(y - anchorY * h)));\
+        out.set(left, top, left + w, top + h);\
+    }\
+\
+    private Rect aliceFloatingBounds(float cx, float cy, float requestedWidth) {\
+        Rect bounds = new Rect();\
+        placeAliceWindow(bounds, cx, cy, 0.5f, 0.5f, aliceFloatingWidth(requestedWidth));\
+        return bounds;\
     }\
 \
     private void watchAliceTexture(AliceVideoCard card) {\
@@ -1362,27 +1367,34 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             }\
         };\
         private static final float SHADOW_SCALE = 0.25f;\
+        private static final int HANDLE_HEIGHT_DP = 82;\
         private static final int[] SHADOW_DITHER = {\
             0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5\
         };\
         private final Paint mShadowPaint = new Paint(Paint.FILTER_BITMAP_FLAG);\
         private final RectF mShadowBounds = new RectF();\
         private final android.graphics.Path mShadowClip = new android.graphics.Path();\
-        private final Runnable mRefreshShadow = this::refreshShadow;\
+        private final Rect mShadowSource = new Rect();\
+        private final float[] mShadowX = new float[4];\
+        private final float[] mShadowY = new float[4];\
+        private final Rect mCardOutline = new Rect();\
         private @Nullable Bitmap mShadowBitmap;\
-        private int mShadowHeight;\
-        private int mShadowMargin;\
+        private int mShadowDensity;\
+        private boolean mShadowNight;\
+        private int mShadowBorder;\
+        private int mShadowCorner;\
         private final View mVideo;\
         private final FrameLayout mControls;\
         private final ImageButton mPlay;\
         private final View mBackTen;\
         private final View mForwardTen;\
-        private final SeekBar mProgress;\
+        private final ProgressBar mProgress;\
         private final Runnable mTickProgress = this::updateProgress;\
-        private boolean mScrubbing;\
         private final View mArrow;\
         // Full video in screen coordinates, including the part dragged past the edge.\
         private final Rect mSlideBounds = new Rect();\
+        private final Rect mVisibleBounds = new Rect();\
+        private final Rect mDragBounds = new Rect();\
         private int mEdge;\
         private float mFold;\
         private float mDownFold;\
@@ -1391,7 +1403,10 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
         private boolean mInterrupted;\
         private int mBlur;\
         private final Runnable mHideControls = this::hideControls;\
-        private final ScaleGestureDetector mScale;\
+        private float mPinchSpan;\
+        private float mPinchWidth;\
+        private float mAnchorX;\
+        private float mAnchorY;\
         private final Rect mDownBounds = new Rect();\
         private float mDownX;\
         private float mDownY;\
@@ -1428,6 +1443,7 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             layoutShadow();\
             try {\
                 manager.addView(mShadowView, mShadowParams);\
+                refreshShadow();\
             } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException\
                     | SecurityException e) {\
                 Log.w(TAG, "Cannot open floating video shadow", e);\
@@ -1444,9 +1460,8 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
                 removeShadow(manager);\
                 return;\
             }\
-            layoutShadow();\
             try {\
-                manager.updateViewLayout(mShadowView, mShadowParams);\
+                if (layoutShadow()) manager.updateViewLayout(mShadowView, mShadowParams);\
                 mShadowView.invalidate();\
             } catch (IllegalArgumentException | SecurityException e) {\
                 removeShadow(manager);\
@@ -1457,107 +1472,121 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             return aliceDp(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? 96 : 12);\
         }\
 \
-        // Match 0102: centered software blur at quarter resolution, then dither the alpha.\
+        // Cache just the soft gradient. The live outline cuts the hole on each frame.\
         private void refreshShadow() {\
-            if (mRevealing || mAliceReturning || !isAttachedToWindow()\
-                    || mShadowView.getParent() == null) return;\
-            int width = getWidth();\
-            int height = getHeight();\
-            if (width <= 0 || height <= 0) return;\
-            int margin = shadowMargin();\
-            int w = Math.max(1, Math.round((width + 2 * margin) * SHADOW_SCALE));\
-            int h = Math.max(1, Math.round((height + 2 * margin) * SHADOW_SCALE));\
-            Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);\
+            if (mAliceReturning || mShadowView.getParent() == null) return;\
+            Configuration config = getResources().getConfiguration();\
+            boolean night = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK)\
+                    == Configuration.UI_MODE_NIGHT_YES;\
+            if (mShadowBitmap != null && mShadowDensity == config.densityDpi && mShadowNight == night) return;\
+            int blur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? 54 : 12;\
+            mShadowBorder = Math.round(shadowMargin() * SHADOW_SCALE);\
+            mShadowCorner = Math.round(aliceDp(blur + 14) * SHADOW_SCALE);\
+            int size = 2 * (mShadowBorder + mShadowCorner) + 1;\
+            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);\
             Canvas canvas = new Canvas(bitmap);\
             Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);\
             paint.setDither(true);\
-            int blur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? 54 : 12;\
-            paint.setShadowLayer(aliceDp(blur) * SHADOW_SCALE, 0f, 0f, Color.BLACK);\
+            paint.setMaskFilter(new android.graphics.BlurMaskFilter(\
+                    aliceDp(blur) * SHADOW_SCALE, android.graphics.BlurMaskFilter.Blur.NORMAL));\
             float r = aliceDp(14) * SHADOW_SCALE;\
-            float inset = margin * SHADOW_SCALE;\
-            float left = inset - (mEdge < 0 ? r : 0f);\
-            float right = w - inset + (mEdge > 0 ? r : 0f);\
-            canvas.drawRoundRect(left, inset, right, h - inset, r, r, paint);\
-            paint.clearShadowLayer();\
-            paint.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR));\
-            canvas.drawRoundRect(left, inset, right, h - inset, r, r, paint);\
-            boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)\
-                    == Configuration.UI_MODE_NIGHT_YES;\
+            float inset = mShadowBorder;\
+            canvas.drawRoundRect(inset, inset, size - inset, size - inset, r, r, paint);\
             // Compensate for the window opacity so the composited blur is 20% / 30%.\
             float strength = night ? 0.30f : 0.20f;\
             float scale = Math.min(1f, strength / mShadowParams.alpha);\
-            int[] pixels = new int[w * h];\
-            bitmap.getPixels(pixels, 0, w, 0, 0, w, h);\
-            for (int y = 0; y < h; ++y) {\
-                for (int x = 0; x < w; ++x) {\
-                    int index = y * w + x;\
+            int[] pixels = new int[size * size];\
+            bitmap.getPixels(pixels, 0, size, 0, 0, size, size);\
+            for (int y = 0; y < size; ++y) {\
+                for (int x = 0; x < size; ++x) {\
+                    int index = y * size + x;\
                     float alpha = (pixels[index] >>> 24) * scale;\
                     int dither = SHADOW_DITHER[(y & 3) * 4 + (x & 3)];\
                     pixels[index] = Math.round(alpha + dither / 16f - 0.46875f) << 24;\
                 }\
             }\
-            bitmap.setPixels(pixels, 0, w, 0, 0, w, h);\
-            mShadowHeight = height;\
-            mShadowMargin = margin;\
+            bitmap.setPixels(pixels, 0, size, 0, 0, size, size);\
+            mShadowDensity = config.densityDpi;\
+            mShadowNight = night;\
             mShadowBitmap = bitmap;\
             mShadowView.invalidate();\
         }\
 \
-        // Stretch the cached shadow during a gesture and rebuild once the size settles.\
-        private void scheduleShadow() {\
-            removeCallbacks(mRefreshShadow);\
-            if (!mAliceReturning) postDelayed(mRefreshShadow, 64);\
+        // Slide the original corners past the viewport instead of squaring them on contact.\
+        private int cardOutline(int width, int height) {\
+            int hidden = mEdge == 0 ? 0 : Math.max(0, mSlideBounds.width() - width);\
+            mCardOutline.set(mEdge < 0 ? -hidden : 0, 0, width + (mEdge > 0 ? hidden : 0), height);\
+            return Math.min(aliceDp(14), Math.min(mCardOutline.width(), height) / 2);\
+        }\
+\
+        private void shadowAxis(float[] cuts, int start, int end) {\
+            float corner = Math.min(mShadowCorner / SHADOW_SCALE, (end - start) * 0.5f);\
+            cuts[0] = start - mShadowBorder / SHADOW_SCALE;\
+            cuts[1] = start + corner;\
+            cuts[2] = end - corner;\
+            cuts[3] = end + mShadowBorder / SHADOW_SCALE;\
         }\
 \
         private void drawAliceShadow(Canvas canvas) {\
             Bitmap bitmap = mShadowBitmap;\
             if (bitmap == null || mRevealing || getVisibility() != VISIBLE || getAlpha() <= 0f\
-                    || getWidth() == 0 || getHeight() == 0) return;\
+                    || mAliceBounds.isEmpty()) return;\
             int save = canvas.save();\
             canvas.translate(mAliceBounds.left - mShadowParams.x, mAliceBounds.top - mShadowParams.y);\
             canvas.concat(getMatrix());\
-            float radius = aliceDp(14);\
-            float left = mEdge < 0 ? -radius : 0f;\
-            int width = mAliceBounds.width();\
-            int height = mAliceBounds.height();\
-            float right = width + (mEdge > 0 ? radius : 0f);\
+            float radius = cardOutline(mAliceBounds.width(), mAliceBounds.height());\
             mShadowClip.rewind();\
-            mShadowClip.addRoundRect(left, 0f, right, height, radius, radius,\
-                    android.graphics.Path.Direction.CW);\
+            mShadowClip.addRoundRect(mCardOutline.left, 0f, mCardOutline.right,\
+                    mCardOutline.bottom, radius, radius, android.graphics.Path.Direction.CW);\
             canvas.clipOutPath(mShadowClip);\
-            // Keep the horizontal blur at its original width even when the 23dp handle\
-            // expands. Only stretch the part of the bitmap behind the video.\
-            float dy = (float) mShadowMargin * height / mShadowHeight;\
+            // The center pixel stretches along each edge, never across a corner.\
+            shadowAxis(mShadowX, mCardOutline.left, mCardOutline.right);\
+            shadowAxis(mShadowY, 0, mCardOutline.bottom);\
             mShadowPaint.setAlpha(Math.round(255f * getAlpha()));\
-            int border = Math.round(mShadowMargin * SHADOW_SCALE);\
-            drawShadowStrip(canvas, bitmap, 0, border, -mShadowMargin, 0f, dy);\
-            drawShadowStrip(canvas, bitmap, border, bitmap.getWidth() - border, 0f, width, dy);\
-            drawShadowStrip(canvas, bitmap, bitmap.getWidth() - border, bitmap.getWidth(),\
-                    width, width + mShadowMargin, dy);\
+            int mid = bitmap.getWidth() / 2;\
+            for (int y = 0; y < 3; ++y) {\
+                if (mShadowY[y] >= mShadowY[y + 1]) continue;\
+                for (int x = 0; x < 3; ++x) {\
+                    if ((x == 1 && y == 1) || mShadowX[x] >= mShadowX[x + 1]) continue;\
+                    mShadowSource.set(x == 0 ? 0 : mid + x - 1, y == 0 ? 0 : mid + y - 1,\
+                            x == 2 ? bitmap.getWidth() : mid + x, y == 2 ? bitmap.getHeight() : mid + y);\
+                    mShadowBounds.set(mShadowX[x], mShadowY[y], mShadowX[x + 1], mShadowY[y + 1]);\
+                    canvas.drawBitmap(bitmap, mShadowSource, mShadowBounds, mShadowPaint);\
+                }\
+            }\
             canvas.restoreToCount(save);\
         }\
 \
-        private final Rect mShadowSource = new Rect();\
-\
-        private void drawShadowStrip(Canvas canvas, Bitmap bitmap, int start, int end,\
-                float left, float right, float dy) {\
-            mShadowSource.set(start, 0, end, bitmap.getHeight());\
-            mShadowBounds.set(left, -dy, right, mAliceBounds.height() + dy);\
-            canvas.drawBitmap(bitmap, mShadowSource, mShadowBounds, mShadowPaint);\
-        }\
-\
-        private void layoutShadow() {\
+        // Keep the non-touchable surface stationary while the card folds inside it.\
+        private boolean layoutShadow() {\
             WindowManager.LayoutParams p = mShadowParams;\
-            Rect bounds = mAliceBounds;\
+            Rect full = videoBounds();\
             int pad = shadowMargin();\
-            int left = Math.max(0, Math.min(pad, bounds.left - mAliceScreen.left));\
-            int top = Math.max(0, Math.min(pad, bounds.top - mAliceScreen.top));\
-            int right = Math.max(0, Math.min(pad, mAliceScreen.right - bounds.right));\
-            int bottom = Math.max(0, Math.min(pad, mAliceScreen.bottom - bounds.bottom));\
-            p.x = bounds.left - left;\
-            p.y = bounds.top - top;\
-            p.width = bounds.width() + left + right;\
-            p.height = bounds.height() + top + bottom;\
+            int w = Math.min(mAliceScreen.width(), full.width() + 2 * pad);\
+            int h = Math.min(mAliceScreen.height(), full.height() + 2 * pad);\
+            int x = full.left - pad;\
+            int y = full.top - pad;\
+            if (mPinchSpan > 0f) {\
+                // Reuse the shadow surface for small changes; only the video needs exact bounds.\
+                if (p.x <= Math.max(mAliceScreen.left, x) && p.y <= Math.max(mAliceScreen.top, y)\
+                        && p.x + p.width >= Math.min(mAliceScreen.right, full.right + pad)\
+                        && p.y + p.height >= Math.min(mAliceScreen.bottom, full.bottom + pad)) {\
+                    return false;\
+                }\
+                int slack = aliceDp(32);\
+                w = Math.min(mAliceScreen.width(), Math.max(p.width, w + 2 * slack));\
+                h = Math.min(mAliceScreen.height(), Math.max(p.height, h + 2 * slack));\
+                x = full.centerX() - w / 2;\
+                y = full.centerY() - h / 2;\
+            }\
+            x = Math.max(mAliceScreen.left, Math.min(mAliceScreen.right - w, x));\
+            y = Math.max(mAliceScreen.top, Math.min(mAliceScreen.bottom - h, y));\
+            if (p.x == x && p.y == y && p.width == w && p.height == h) return false;\
+            p.x = x;\
+            p.y = y;\
+            p.width = w;\
+            p.height = h;\
+            return true;\
         }\
 \
         void setPlayerCorners(float tl, float tr, float br, float bl) {\
@@ -1622,16 +1651,21 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
         @Override\
         protected void dispatchDraw(Canvas canvas) {\
             if (!mRevealing) {\
+                if (mPinchSpan > 0f) {\
+                    int save = canvas.save();\
+                    drawScaledVideo(canvas, getWidth() * 0.5f, getHeight() * 0.5f, getWidth(), getHeight());\
+                    canvas.restoreToCount(save);\
+                    return;\
+                }\
                 if (mEdge != 0 && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {\
-                    // Approximate the blur on older releases by blending shifted live layers.\
-                    int n = 0;\
-                    for (int y = -1; y <= 1; y++) {\
-                        for (int x = -1; x <= 1; x++) {\
-                            int layer = canvas.saveLayerAlpha(null, 255 / ++n);\
-                            canvas.translate(x * aliceDp(4) * mFold, y * aliceDp(4) * mFold);\
-                            drawChild(canvas, mVideo, getDrawingTime());\
-                            canvas.restoreToCount(layer);\
-                        }\
+                    // Blend four shifted samples over the live frame on older releases.\
+                    drawChild(canvas, mVideo, getDrawingTime());\
+                    float offset = aliceDp(4) * mFold;\
+                    for (int i = 0; i < 4; ++i) {\
+                        int layer = canvas.saveLayerAlpha(null, 255 / (i + 2));\
+                        canvas.translate((i & 1) == 0 ? -offset : offset, i < 2 ? -offset : offset);\
+                        drawChild(canvas, mVideo, getDrawingTime());\
+                        canvas.restoreToCount(layer);\
                     }\
                     drawChild(canvas, mArrow, getDrawingTime());\
                     return;\
@@ -1653,21 +1687,26 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             }\
             mRevealPath.addRoundRect(mRevealVideo, mVideoRadii, android.graphics.Path.Direction.CW);\
             canvas.clipPath(mRevealPath);\
-            canvas.translate(mRevealVideo.centerX(), mRevealVideo.centerY());\
-            float videoScale = Math.min(mRevealVideo.width() / Math.max(1, mVideo.getWidth()),\
-                    mRevealVideo.height() / Math.max(1, mVideo.getHeight()));\
+            drawScaledVideo(canvas, mRevealVideo.centerX(), mRevealVideo.centerY(),\
+                    mRevealVideo.width(), mRevealVideo.height());\
+            canvas.restoreToCount(save);\
+        }\
+\
+        private void drawScaledVideo(Canvas canvas, float cx, float cy, float width, float height) {\
+            canvas.translate(cx, cy);\
+            float videoScale = Math.min(width / Math.max(1, mVideo.getWidth()),\
+                    height / Math.max(1, mVideo.getHeight()));\
             canvas.scale(videoScale, videoScale);\
             canvas.translate(-mVideo.getLeft() - mVideo.getWidth() / 2f,\
                     -mVideo.getTop() - mVideo.getHeight() / 2f);\
             drawChild(canvas, mVideo, getDrawingTime());\
-            canvas.restoreToCount(save);\
         }\
 \
         // Fit the video inside the overlay if the stream changes aspect ratio.\
         @Override\
         protected void onMeasure(int widthSpec, int heightSpec) {\
-            if (mRevealing) {\
-                // Reuse the measured children. A full-height video layout would resize its Surface.\
+            if (mRevealing || mPinchSpan > 0f) {\
+                // Scale the live layer without resizing its Surface on every gesture sample.\
                 setMeasuredDimension(MeasureSpec.getSize(widthSpec), MeasureSpec.getSize(heightSpec));\
                 return;\
             }\
@@ -1692,22 +1731,14 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
         }\
 \
         @Override\
-        protected void onSizeChanged(int w, int h, int oldW, int oldH) {\
-            super.onSizeChanged(w, h, oldW, oldH);\
-            scheduleShadow();\
-        }\
-\
-        @Override\
         protected void onLayout(boolean changed, int left, int top, int right, int bottom) {\
             super.onLayout(changed, left, top, right, bottom);\
-            if (changed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {\
+            // Normal input already follows the video window, including the folded handle.\
+            if (mRevealing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {\
                 var root = getRootSurfaceControl();\
-                if (root != null) {\
-                    root.setTouchableRegion(mRevealing ? new android.graphics.Region()\
-                            : new android.graphics.Region(left, top, right, bottom));\
-                }\
+                if (root != null) root.setTouchableRegion(new android.graphics.Region());\
             }\
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {\
+            if ((changed || mRevealing) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {\
                 // The handle lies entirely in the back gesture strip on many phones.\
                 setSystemGestureExclusionRects(mRevealing ? java.util.Collections.emptyList()\
                         : java.util.Collections.singletonList(new Rect(0, 0, getWidth(), getHeight())));\
@@ -1720,7 +1751,7 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
         @Override\
         protected void onConfigurationChanged(Configuration config) {\
             super.onConfigurationChanged(config);\
-            scheduleShadow();\
+            refreshShadow();\
             scheduleDisplayRefresh();\
         }\
 \
@@ -1748,6 +1779,7 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             Rect old = new Rect(mAliceSafe);\
             updateAliceDisplay(manager);\
             if (!mAliceStarted || old.equals(mAliceSafe)) return;\
+            endPinch();\
             float fraction = (mAliceBounds.exactCenterY() - old.top) / Math.max(1, old.height());\
             float cy = mAliceSafe.top + fraction * mAliceSafe.height();\
             int edge = mEdge != 0 ? mEdge : (mAliceBounds.centerX() < old.centerX() ? -1 : 1);\
@@ -1769,23 +1801,22 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             setOutlineProvider(new ViewOutlineProvider() {\
                 @Override\
                 public void getOutline(View view, Outline outline) {\
-                    int r = aliceDp(14);\
-                    outline.setRoundRect(mEdge < 0 ? -r : 0, 0,\
-                            view.getWidth() + (mEdge > 0 ? r : 0), view.getHeight(), r);\
+                    int radius = cardOutline(view.getWidth(), view.getHeight());\
+                    outline.setRoundRect(mCardOutline, radius);\
                 }\
             });\
             setClipToOutline(true);\
             mControls = new FrameLayout(getContext()) {\
                 @Override\
                 protected void onMeasure(int widthSpec, int heightSpec) {\
-                    // Reserve separate touch rows even for a small, wide video.\
+                    // Keep both button rows clear of the progress indicator on small videos.\
                     int height = MeasureSpec.getSize(heightSpec);\
                     int barHeight = Math.min(aliceDp(26), height / 4);\
                     int buttonSize = Math.min(aliceDp(44), (height - barHeight) / 2);\
                     for (int i = 0; i < getChildCount(); ++i) {\
                         View child = getChildAt(i);\
                         ViewGroup.LayoutParams params = child.getLayoutParams();\
-                        if (child instanceof SeekBar) {\
+                        if (child instanceof ProgressBar) {\
                             params.height = barHeight;\
                         } else {\
                             params.width = params.height = buttonSize;\
@@ -1832,7 +1863,7 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
                     mStroke.setStrokeWidth(aliceDp(3));\
                     mStroke.setStrokeJoin(Paint.Join.ROUND);\
                     mStroke.setStrokeCap(Paint.Cap.ROUND);\
-                    mStroke.setColor(Color.WHITE);\
+                    mStroke.setColor(0x99FFFFFF);\
                     mChevron.rewind();\
                     mChevron.moveTo(cx + dx, cy - aliceDp(8));\
                     mChevron.lineTo(cx - dx, cy);\
@@ -1855,17 +1886,6 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
                     postDelayed(mHideControls, 3000);\
                 }\
             });\
-            mScale = new ScaleGestureDetector(getContext(),\
-                    new ScaleGestureDetector.SimpleOnScaleGestureListener() {\
-                        @Override\
-                        public boolean onScale(ScaleGestureDetector detector) {\
-                            setAliceBounds(aliceFloatingBounds(mAliceBounds.exactCenterX(),\
-                                    mAliceBounds.exactCenterY(),\
-                                    mAliceBounds.width() * detector.getScaleFactor()));\
-                            return true;\
-                        }\
-                    });\
-            mScale.setQuickScaleEnabled(false);\
         }\
 \
         private Rect videoBounds() {\
@@ -1874,7 +1894,7 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
 \
         private void moveBehindEdge(Rect full, int side, float cy) {\
             int w = Math.min(aliceDp(23), full.width());\
-            int h = Math.min(aliceDp(62), full.height());\
+            int h = Math.min(aliceDp(HANDLE_HEIGHT_DP), full.height());\
             int y = Math.max(mAliceSafe.top, Math.min(mAliceSafe.bottom - h, Math.round(cy - h / 2f)));\
             int x = side < 0 ? mAliceSafe.left : mAliceSafe.right - w;\
             full.offsetTo(side < 0 ? x + w - full.width() : x, y - (full.height() - h) / 2);\
@@ -1890,7 +1910,7 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             int hidden = Math.max(0, Math.max(left - x, x + w - right));\
             int side = hidden == 0 ? 0 : (x < left ? -1 : 1);\
             float fold = (float) hidden / Math.max(1, limit);\
-            int visibleHeight = h - Math.round(fold * Math.max(0, h - aliceDp(62)));\
+            int visibleHeight = h - Math.round(fold * Math.max(0, h - aliceDp(HANDLE_HEIGHT_DP)));\
             int trim = (h - visibleHeight) / 2;\
             int y = Math.max(mAliceSafe.top, Math.min(mAliceSafe.bottom - visibleHeight, full.top + trim));\
             mSlideBounds.set(x, y - trim, x + w, y - trim + h);\
@@ -1898,8 +1918,6 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             int visibleX = Math.max(left, Math.min(right - width, x));\
             if (side != mEdge) {\
                 mEdge = side;\
-                scheduleShadow();\
-                mShadowView.invalidate();\
                 mArrow.setVisibility(side == 0 ? GONE : VISIBLE);\
                 mArrow.invalidate();\
                 setContentDescription(side == 0 ? null : aliceText("展开视频悬浮窗", "Expand floating video"));\
@@ -1907,7 +1925,7 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             }\
             mFold = fold;\
             mArrow.setAlpha(fold);\
-            int blur = Math.round(fold * aliceDp(12));\
+            int blur = aliceDp(2 * Math.round(fold * 6f));\
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blur != mBlur) {\
                 mBlur = blur;\
                 mVideo.setRenderEffect(blur == 0 ? null : android.graphics.RenderEffect.createBlurEffect(\
@@ -1915,8 +1933,8 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             }\
             invalidateOutline();\
             invalidate();\
-            Rect visible = new Rect(visibleX, y, visibleX + width, y + visibleHeight);\
-            if (!visible.equals(mAliceBounds)) setAliceBounds(visible);\
+            mVisibleBounds.set(visibleX, y, visibleX + width, y + visibleHeight);\
+            if (!mVisibleBounds.equals(mAliceBounds)) setAliceBounds(mVisibleBounds);\
         }\
 \
         private void settle(boolean fold) {\
@@ -1967,51 +1985,35 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             return button;\
         }\
 \
-        private SeekBar createProgressBar() {\
-            SeekBar bar = new SeekBar(getContext());\
+        private ProgressBar createProgressBar() {\
+            ProgressBar bar = new ProgressBar(getContext(), null, android.R.attr.progressBarStyleHorizontal) {\
+                private final Paint mTrackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);\
+\
+                @Override\
+                protected void onDraw(Canvas canvas) {\
+                    float left = getPaddingLeft();\
+                    float right = getWidth() - getPaddingRight();\
+                    float height = Math.min(aliceDp(4), Math.min(getHeight(), right - left));\
+                    if (height <= 0f) return;\
+                    float radius = height / 2f;\
+                    float top = (getHeight() - height) / 2f;\
+                    mTrackPaint.setColor(0x66FFFFFF);\
+                    canvas.drawRoundRect(left, top, right, top + height, radius, radius, mTrackPaint);\
+                    if (getProgress() == 0) return;\
+                    // Draw the fill at its actual length so its moving end stays round.\
+                    float width = Math.max(height, (right - left) * getProgress() / getMax());\
+                    float start = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? right - width : left;\
+                    mTrackPaint.setColor(Color.WHITE);\
+                    canvas.drawRoundRect(start, top, start + width, top + height, radius, radius, mTrackPaint);\
+                }\
+            };\
             bar.setContentDescription(aliceText("播放进度", "Playback position"));\
+            bar.setIndeterminate(false);\
             bar.setMax(10000);\
             bar.setPadding(aliceDp(14), 0, aliceDp(14), 0);\
             bar.setBackground(null);\
-            bar.setSplitTrack(false);\
-            bar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));\
-            bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x66FFFFFF));\
-            GradientDrawable thumb = new GradientDrawable();\
-            thumb.setShape(GradientDrawable.OVAL);\
-            thumb.setSize(aliceDp(9), aliceDp(9));\
-            thumb.setColor(Color.WHITE);\
-            bar.setThumb(thumb);\
-            bar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));\
-            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {\
-                @Override\
-                public void onStartTrackingTouch(SeekBar view) {\
-                    mScrubbing = true;\
-                    mControls.requestDisallowInterceptTouchEvent(true);\
-                    removeCallbacks(mHideControls);\
-                    removeCallbacks(mTickProgress);\
-                }\
-\
-                @Override\
-                public void onProgressChanged(SeekBar view, int progress, boolean fromUser) {\
-                    // Keyboard and accessibility changes do not start a touch gesture.\
-                    if (fromUser && !mScrubbing) seekFromBar(view);\
-                }\
-\
-                @Override\
-                public void onStopTrackingTouch(SeekBar view) {\
-                    if (!mScrubbing) return;\
-                    mScrubbing = false;\
-                    seekFromBar(view);\
-                }\
-            });\
             mControls.addView(bar, new LayoutParams(LayoutParams.MATCH_PARENT, aliceDp(26), Gravity.BOTTOM));\
             return bar;\
-        }\
-\
-        private void seekFromBar(SeekBar bar) {\
-            seekAliceTo(Math.round((double) bar.getProgress() * mAliceDurationMs / bar.getMax()));\
-            removeCallbacks(mHideControls);\
-            if (mControls.getVisibility() == VISIBLE) postDelayed(mHideControls, 3000);\
         }\
 \
         void updateSeekControls() {\
@@ -2024,10 +2026,10 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
 \
         private void updateProgress() {\
             removeCallbacks(mTickProgress);\
-            if (mScrubbing || mAliceReturning || mControls.getVisibility() != VISIBLE\
-                    || !canAliceSeek()) return;\
+            if (mAliceReturning || mControls.getVisibility() != VISIBLE || !canAliceSeek()) return;\
             long position = alicePositionMs();\
             mProgress.setProgress((int) Math.round((double) position * mProgress.getMax() / mAliceDurationMs));\
+            mProgress.invalidate();\
             if (mAlicePlaying && mAliceRate != 0 && position < mAliceDurationMs) {\
                 postDelayed(mTickProgress, 150);\
             }\
@@ -2047,7 +2049,6 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
         void hideControls() {\
             removeCallbacks(mHideControls);\
             removeCallbacks(mTickProgress);\
-            mScrubbing = false;\
             mControls.setVisibility(GONE);\
         }\
 \
@@ -2061,21 +2062,65 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
                     MediaSessionAction.PLAY) ? VISIBLE : GONE);\
         }\
 \
+        private void startDrag(MotionEvent event, int index) {\
+            // Raw coordinates for any pointer, including on Android versions before Q.\
+            mDownX = event.getRawX() + (event.getX(index) - event.getX());\
+            mDownY = event.getRawY() + (event.getY(index) - event.getY());\
+            mDownBounds.set(videoBounds());\
+            mDownFold = mFold;\
+            mDownSide = mEdge;\
+            mMoved = false;\
+        }\
+\
+        private void pinch(MotionEvent event, int lifted) {\
+            if (event.getPointerCount() - (lifted >= 0 ? 1 : 0) != 2) return;\
+            if (!mPinched) {\
+                mPinched = true;\
+                hideControls();\
+            }\
+            if (mEdge != 0) return;\
+            // The window moves under the fingers. Keep the midpoint in screen coordinates.\
+            int a = lifted == 0 ? 1 : 0;\
+            int b = lifted == 0 || lifted == 1 ? 2 : 1;\
+            float dx = event.getX(b) - event.getX(a);\
+            float dy = event.getY(b) - event.getY(a);\
+            float x = event.getRawX() + (event.getX(a) - event.getX()) + dx * 0.5f;\
+            float y = event.getRawY() + (event.getY(a) - event.getY()) + dy * 0.5f;\
+            float span = Math.max(aliceDp(8), (float) Math.hypot(dx, dy));\
+            if (mPinchSpan == 0f || event.getActionMasked() != MotionEvent.ACTION_MOVE) {\
+                mPinchSpan = span;\
+                mPinchWidth = mAliceBounds.width();\
+                mAnchorX = (x - mAliceBounds.left) / mPinchWidth;\
+                mAnchorY = (y - mAliceBounds.top) / mAliceBounds.height();\
+                return;\
+            }\
+            // Retain subpixel motion and reverse immediately at either size limit.\
+            mPinchWidth = aliceFloatingWidth(mPinchWidth * span / mPinchSpan);\
+            mPinchSpan = span;\
+            placeAliceWindow(mVisibleBounds, x, y, mAnchorX, mAnchorY, mPinchWidth);\
+            if (!mVisibleBounds.equals(mAliceBounds)) setAliceBounds(mVisibleBounds);\
+        }\
+\
+        private void endPinch() {\
+            if (mPinchSpan == 0f) return;\
+            mPinchSpan = 0f;\
+            WindowManager manager = mAliceOverlay;\
+            if (manager != null) updateShadow(manager);\
+            requestLayout();\
+            invalidate();\
+        }\
+\
         @Override\
         public boolean onInterceptTouchEvent(MotionEvent event) {\
             if (mAliceOverlay == null || !mAliceStarted || mAliceReturning) return true;\
             int action = event.getActionMasked();\
             if (action == MotionEvent.ACTION_DOWN) {\
+                endPinch();\
                 refreshDisplay();\
                 mInterrupted = mAliceMotion != null;\
                 cancelAliceMotion();\
-                mDownX = event.getRawX();\
-                mDownY = event.getRawY();\
-                mDownBounds.set(videoBounds());\
-                mDownFold = mFold;\
-                mDownSide = mEdge;\
-                mMoved = mPinched = false;\
-                mScale.onTouchEvent(event);\
+                mPinched = false;\
+                startDrag(event, 0);\
                 return mInterrupted || mEdge != 0 || mControls.getVisibility() != VISIBLE;\
             }\
             // A gesture can start on a button. Take over on the first drag frame.\
@@ -2084,9 +2129,7 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
                 return mMoved;\
             }\
             if (action == MotionEvent.ACTION_POINTER_DOWN) {\
-                mPinched = true;\
-                mScale.onTouchEvent(event);\
-                hideControls();\
+                pinch(event, -1);\
                 return true;\
             }\
             return false;\
@@ -2108,9 +2151,9 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
                 float pull = aliceDp(56);\
                 dx -= mDownSide * Math.max(0f, hidden - pull) * Math.min(1f, inward / pull);\
             }\
-            Rect full = new Rect(mDownBounds);\
-            full.offset(Math.round(dx), Math.round(dy));\
-            slideTo(full);\
+            mDragBounds.set(mDownBounds);\
+            mDragBounds.offset(Math.round(dx), Math.round(dy));\
+            slideTo(mDragBounds);\
         }\
 \
         private boolean shouldStash(MotionEvent event) {\
@@ -2121,29 +2164,38 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             float gap = mEdge < 0 ? x - mAliceSafe.left : mAliceSafe.right - x;\
             float outward = (x - mDownX) * mEdge;\
             float vertical = Math.abs(event.getRawY() - mDownY);\
-            return mFold >= 0.60f && gap <= aliceDp(48)\
+            return mFold >= 0.55f && gap <= aliceDp(52)\
                     && outward >= Math.max(aliceDp(44), vertical * 0.65f);\
         }\
 \
         @Override\
         public boolean onTouchEvent(MotionEvent event) {\
             if (mAliceOverlay == null || !mAliceStarted || mAliceReturning) return false;\
-            if (event.getActionMasked() != MotionEvent.ACTION_DOWN && mDownFold == 0f && mEdge == 0) {\
-                mScale.onTouchEvent(event);\
-            }\
             switch (event.getActionMasked()) {\
                 case MotionEvent.ACTION_POINTER_DOWN:\
-                    mPinched = true;\
-                    hideControls();\
+                    pinch(event, -1);\
+                    break;\
+                case MotionEvent.ACTION_POINTER_UP:\
+                    if (event.getPointerCount() == 2) {\
+                        endPinch();\
+                        mInterrupted = false;\
+                        startDrag(event, 1 - event.getActionIndex());\
+                    } else {\
+                        // Re-anchor if a third finger leaves a different pair on screen.\
+                        pinch(event, event.getActionIndex());\
+                    }\
                     break;\
                 case MotionEvent.ACTION_MOVE:\
-                    if (!mPinched) drag(event);\
+                    if (event.getPointerCount() > 1) pinch(event, -1);\
+                    else drag(event);\
                     break;\
                 case MotionEvent.ACTION_CANCEL:\
+                    endPinch();\
                     settle(mStashed && mDownSide == mEdge);\
                     break;\
                 case MotionEvent.ACTION_UP:\
-                    if (!mPinched) drag(event);\
+                    endPinch();\
+                    if (!mPinched || mMoved) drag(event);\
                     if (!mMoved && !mPinched) {\
                         boolean handle = mEdge != 0;\
                         performClick();\
