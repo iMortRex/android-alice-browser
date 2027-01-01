@@ -1,0 +1,36 @@
+#!/bin/bash
+# 横向牌堆中打开标签页组时从底部滑入，保留原有收回动画。
+# 依赖 0036-tab-switcher-horizontal.sh。
+
+set -e
+
+path1="chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/TabGridDialogView.java"
+
+# 检测是否已应用
+if grep -q 'Alice patch start 0115' "$path1"; then
+    exit 100
+fi
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/../../alice-patch-transaction.sh"
+
+# 仅替换入场动画组合，避免卡片和背景框仍从两侧向中心移动。
+sed -i '/^        mShowDialogAnimation$/,/^                \.with(tabFadeOutAnimator);$/c\
+        // Alice patch start 0115\
+        if (AliceTabStackHelper.isInStackLayout(sourceView)) {\
+            ObjectAnimator slideUp =\
+                    ObjectAnimator.ofFloat(\
+                            mDialogContainerView, View.TRANSLATION_Y, mParentHeight - mTopMargin, 0f);\
+            slideUp.setDuration(DIALOG_ANIMATION_DURATION);\
+            slideUp.setInterpolator(Interpolators.EMPHASIZED);\
+            mShowDialogAnimation.play(slideUp).with(mBasicFadeInAnimation).with(tabFadeOutAnimator);\
+        } else {\
+            mShowDialogAnimation\
+                    .play(cardZoomOutAnimatorSet)\
+                    .with(cardZoomOutAlphaAnimator)\
+                    .with(frameZoomOutAnimatorSet)\
+                    .with(frameZoomOutCornerAnimator)\
+                    .with(dialogZoomOutAnimatorSet)\
+                    .with(dialogZoomOutAlphaAnimator)\
+                    .with(tabFadeOutAnimator);\
+        }\
+        // Alice patch end 0115' "$path1"

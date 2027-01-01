@@ -1,5 +1,5 @@
 #!/bin/bash
-# 标签切换器横向牌堆：普通标签卡片跟随网页主题色，并同步无预览占位矩形的配色与圆角。
+# 标签切换器横向牌堆：普通和无痕单标签卡片跟随网页主题色，并同步无预览占位矩形的配色与圆角。
 # 依赖 0036-tab-switcher-horizontal.sh。
 
 set -e
@@ -60,49 +60,43 @@ sed -i '/^    private static final float COMPACT_CARD_HEIGHT_FRACTION = 0.80f;$/
 sed -i '/^    \/\*\* @return Hub 预览动画时长；默认样式保持上游时长。 \*\/$/i\
     // Alice patch start 0111\
     /**\
-     * @return 横向普通标签卡片背景色：网页主题色通过当前深浅色模式判断时优先使用，\
+     * @return 横向单标签卡片背景色：网页主题色通过当前深浅色模式判断时优先使用，\
      *         否则沿用默认背景色。\
      */\
     public static @ColorInt int resolveHorizontalCardBackgroundColor(\
             android.content.Context context,\
-            boolean isIncognito,\
             boolean isTabGroup,\
             @ColorInt int webThemeColor,\
             @ColorInt int defaultColor) {\
-        if (!shouldUseHorizontalWebThemeColor(\
-                context, isIncognito, isTabGroup, webThemeColor)) {\
+        if (!shouldUseHorizontalWebThemeColor(context, isTabGroup, webThemeColor)) {\
             return defaultColor;\
         }\
         return org.chromium.ui.util.ColorUtils.getOpaqueColor(webThemeColor);\
     }\
 \
     /**\
-     * @return 横向普通标签卡片文字颜色：使用网页主题色时按背景明暗选择对比色。\
+     * @return 横向单标签卡片文字颜色：使用网页主题色时按背景明暗选择对比色。\
      */\
     public static @ColorInt int resolveHorizontalCardForegroundColor(\
             android.content.Context context,\
-            boolean isIncognito,\
             boolean isTabGroup,\
             @ColorInt int webThemeColor,\
             @ColorInt int defaultColor) {\
-        if (!shouldUseHorizontalWebThemeColor(\
-                context, isIncognito, isTabGroup, webThemeColor)) {\
+        if (!shouldUseHorizontalWebThemeColor(context, isTabGroup, webThemeColor)) {\
             return defaultColor;\
         }\
         return getHorizontalThemeForegroundColor(webThemeColor);\
     }\
 \
     /**\
-     * @return 横向普通标签卡片图标颜色：使用网页主题色时按背景明暗选择对比色。\
+     * @return 横向单标签卡片图标颜色：使用网页主题色时按背景明暗选择对比色。\
      */\
     public static ColorStateList resolveHorizontalCardForegroundTintList(\
             android.content.Context context,\
-            boolean isIncognito,\
             boolean isTabGroup,\
             @ColorInt int webThemeColor,\
             ColorStateList defaultTintList) {\
-        if (!shouldUseHorizontalWebThemeColor(\
-                context, isIncognito, isTabGroup, webThemeColor)) {\
+        if (!shouldUseHorizontalWebThemeColor(context, isTabGroup, webThemeColor)) {\
             return defaultTintList;\
         }\
         return ColorStateList.valueOf(getHorizontalThemeForegroundColor(webThemeColor));\
@@ -110,11 +104,9 @@ sed -i '/^    \/\*\* @return Hub 预览动画时长；默认样式保持上游�
 \
     public static boolean shouldUseHorizontalWebThemeColor(\
             android.content.Context context,\
-            boolean isIncognito,\
             boolean isTabGroup,\
             @ColorInt int webThemeColor) {\
-        if (isIncognito\
-                || isTabGroup\
+        if (isTabGroup\
                 || getEffectiveStyle() != STYLE_HORIZONTAL\
                 || webThemeColor == android.graphics.Color.TRANSPARENT) {\
             return false;\
@@ -133,16 +125,14 @@ sed -i '/^    \/\*\* @return Hub 预览动画时长；默认样式保持上游�
     }\
 \
     /**\
-     * @return 横向普通标签缩略图占位矩形颜色：保留网页主题色倾向，仅做低对比度微调。\
+     * @return 横向单标签缩略图占位矩形颜色：保留网页主题色倾向，仅做低对比度微调。\
      */\
     public static @ColorInt int resolveHorizontalPlaceholderForegroundColor(\
             android.content.Context context,\
-            boolean isIncognito,\
             boolean isTabGroup,\
             @ColorInt int webThemeColor,\
             @ColorInt int defaultColor) {\
-        if (!shouldUseHorizontalWebThemeColor(\
-                context, isIncognito, isTabGroup, webThemeColor)) {\
+        if (!shouldUseHorizontalWebThemeColor(context, isTabGroup, webThemeColor)) {\
             return defaultColor;\
         }\
         final boolean useLightForeground =\
@@ -158,10 +148,7 @@ sed -i '/^    \/\*\* @return Hub 预览动画时长；默认样式保持上游�
 \
     /** @return 网页主题色；后台标签优先直接读取 WebContents，避免 Tab 缓存尚未同步。 */\
     public static @ColorInt int getTabThemeColor(@Nullable Tab tab) {\
-        if (tab == null\
-                || tab.isIncognito()\
-                || !tab.isThemingAllowed()\
-                || tab.isNativePage()) {\
+        if (tab == null || !tab.isThemingAllowed() || tab.isNativePage()) {\
             return TabState.UNSPECIFIED_THEME_COLOR;\
         }\
         @Nullable WebContents webContents = tab.getWebContents();\
@@ -182,6 +169,23 @@ sed -i '/^    \/\*\* @return Hub 预览动画时长；默认样式保持上游�
 ' "$path1"
 
 # ---------- 2) TabGridViewBinder：卡片背景、前景和占位矩形随网页主题色更新 ----------
+# 横向无痕卡片不使用激活色；多选标记和缩略图加载仍使用真实选中状态。
+sed -i '/^                    model\.get(TabProperties\.IS_SELECTED),$/c\
+                    // Alice patch start 0111\
+                    useSelectedCardColors(model),\
+                    // Alice patch end 0111
+' "$path2"
+
+sed -i '/^            boolean isSelected = model\.get(TabProperties\.IS_SELECTED);$/c\
+            // Alice patch start 0111\
+            boolean isSelected = useSelectedCardColors(model);\
+            // Alice patch end 0111
+' "$path2"
+
+sed -i '/^        thumbnail\.updateThumbnailPlaceholder($/,/^                model\.get(TabProperties\.TAB_GROUP_CARD_COLOR));$/ s#^                isSelected,$#                // Alice patch start 0111\
+                useSelectedCardColors(model),\
+                // Alice patch end 0111#' "$path2"
+
 sed -i '/^    private static void updateColor($/,/^            @Nullable @TabGroupColorId Integer colorId) {$/c\
     // Alice patch start 0111\
     private static void updateColor(\
@@ -213,7 +217,7 @@ sed -i '/^                        cardView\.getContext(), isIncognito, backgroun
                         // Alice patch start 0111\
                         AliceTabStackHelper.resolveHorizontalCardBackgroundColor(\
                                 cardView.getContext(),\
-                                isIncognito, colorId != null, themeColor, backgroundColor)\
+                                colorId != null, themeColor, backgroundColor)\
                         // Alice patch end 0111\
                 ));
 ' "$path2"
@@ -223,7 +227,6 @@ sed -i '/^        titleView\.setTextColor($/,/^                        titleView
         @ColorInt int aliceTitleColor =\
                 AliceTabStackHelper.resolveHorizontalCardForegroundColor(\
                         titleView.getContext(),\
-                        isIncognito,\
                         colorId != null,\
                         themeColor,\
                         TabCardThemeUtil.getTitleTextColor(\
@@ -237,7 +240,6 @@ sed -i '/^        alertIndicator\.setImageTintList($/,/^                        
         alertIndicator.setImageTintList(\
                 AliceTabStackHelper.resolveHorizontalCardForegroundTintList(\
                         alertIndicator.getContext(),\
-                        isIncognito,\
                         colorId != null,\
                         themeColor,\
                         TabCardThemeUtil.getAlertIndicatorColorStateList(\
@@ -247,13 +249,21 @@ sed -i '/^        alertIndicator\.setImageTintList($/,/^                        
 
 sed -i '/^    private static void updateThumbnail($/i\
     // Alice patch start 0111\
+    private static boolean useSelectedCardColors(PropertyModel model) {\
+        if (model.get(TabProperties.IS_INCOGNITO)\
+                \&\& model.get(TabProperties.TAB_ACTION_STATE) == TabActionState.CLOSABLE\
+                \&\& AliceTabStackHelper.getEffectiveStyle() == AliceTabStackHelper.STYLE_HORIZONTAL) {\
+            return false;\
+        }\
+        return model.get(TabProperties.IS_SELECTED);\
+    }\
+\
     /**\
-     * 横向普通标签同步缩略图占位背景、随网页主题色变化的矩形配色和圆角样式；\
+     * 横向单标签同步缩略图占位背景、随网页主题色变化的矩形配色和圆角样式；\
      * 没有可用网页主题色时清理覆盖值。\
      */\
     private static void updateAliceThemePlaceholder(\
             TabThumbnailView thumbnail,\
-            boolean isIncognito,\
             boolean isTabGroup,\
             @ColorInt int themeColor) {\
         final Context context = thumbnail.getContext();\
@@ -261,7 +271,7 @@ sed -i '/^    private static void updateThumbnail($/i\
                 AliceTabStackHelper.getEffectiveStyle()\
                         == AliceTabStackHelper.STYLE_HORIZONTAL;\
         if (!AliceTabStackHelper.shouldUseHorizontalWebThemeColor(\
-                context, isIncognito, isTabGroup, themeColor)) {\
+                context, isTabGroup, themeColor)) {\
             thumbnail.setAliceThemePlaceholderColors(\
                     null, null, useThemedPlaceholder);\
             return;\
@@ -269,13 +279,11 @@ sed -i '/^    private static void updateThumbnail($/i\
         thumbnail.setAliceThemePlaceholderColors(\
                 AliceTabStackHelper.resolveHorizontalCardBackgroundColor(\
                         context,\
-                        isIncognito,\
                         isTabGroup,\
                         themeColor,\
                         android.graphics.Color.TRANSPARENT),\
                 AliceTabStackHelper.resolveHorizontalPlaceholderForegroundColor(\
                         context,\
-                        isIncognito,\
                         isTabGroup,\
                         themeColor,\
                         android.graphics.Color.TRANSPARENT),\
@@ -289,7 +297,6 @@ sed -i '/^        thumbnail\.updateThumbnailPlaceholder($/i\
         // Alice patch start 0111\
         updateAliceThemePlaceholder(\
                 thumbnail,\
-                model.get(TabProperties.IS_INCOGNITO),\
                 model.get(TabProperties.TAB_GROUP_CARD_COLOR) != null,\
                 model.get(TabProperties.THEME_COLOR));\
         // Alice patch end 0111\
@@ -297,8 +304,7 @@ sed -i '/^        thumbnail\.updateThumbnailPlaceholder($/i\
 
 sed -i '/^        thumbnail\.updateThumbnailPlaceholder(isIncognito, isSelected, colorId);$/c\
         // Alice patch start 0111\
-        updateAliceThemePlaceholder(\
-                thumbnail, isIncognito, colorId != null, themeColor);\
+        updateAliceThemePlaceholder(thumbnail, colorId != null, themeColor);\
         thumbnail.updateThumbnailPlaceholder(isIncognito, isSelected, colorId);\
         // Alice patch end 0111
 ' "$path2"
@@ -314,7 +320,6 @@ sed -i '/^                    \.setTabActionButtonTint($/,/^                    
                     .setTabActionButtonTint(\
                             AliceTabStackHelper.resolveHorizontalCardForegroundTintList(\
                                     view.getContext(),\
-                                    isIncognito,\
                                     model.get(TabProperties.TAB_GROUP_CARD_COLOR) != null,\
                                     model.get(TabProperties.THEME_COLOR),\
                                     TabCardThemeUtil.getActionButtonTintList(\

@@ -115,6 +115,25 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
         }\
     }\
 \
+    private static int getAliceNativeBottomOverlap(\
+            Tab tab, AliceToolbarComposition composition, Bitmap toolbarBitmap) {\
+        if (!composition.mToolbarOnBottom || composition.mNavigationBarsBottomInsetPx <= 0) {\
+            return 0;\
+        }\
+        @Nullable NativePage page = tab.getNativePage();\
+        if (page == null || page instanceof FrozenNativePage) return 0;\
+        @Nullable View view = page.getView();\
+        if (view == null || !view.isAttachedToWindow()) return 0;\
+        int windowHeight = view.getRootView().getHeight();\
+        if (windowHeight <= 0) return 0;\
+        int[] location = new int[2];\
+        view.getLocationInWindow(location);\
+        int pageBottom = location[1] + view.getMeasuredHeight();\
+        int toolbarTop = windowHeight - composition.mNavigationBarsBottomInsetPx\
+                - toolbarBitmap.getHeight();\
+        return Math.max(0, pageBottom - toolbarTop);\
+    }\
+\
     private void composeAliceToolbarForHub(\
             Tab tab,\
             Bitmap bitmap,\
@@ -130,11 +149,14 @@ sed -i '/^    public void getEtc1TabThumbnailWithCallback(int tabId, Callback<@N
             return;\
         }\
 \
+        // 在 UI 线程读取与原生页截图同一帧的窗口坐标。\
+        int nativeBottomOverlapPx =\
+                getAliceNativeBottomOverlap(tab, toolbarComposition, toolbarBitmap);\
         mAliceThumbnailCopyTaskRunner.execute(\
                 () -> {\
                     @Nullable Bitmap composited =\
                             addAliceToolbarToThumbnail(\
-                                    bitmap, toolbarComposition, toolbarBitmap);\
+                                    bitmap, toolbarComposition, toolbarBitmap, nativeBottomOverlapPx);\
                     toolbarBitmap.recycle();\
                     PostTask.postTask(\
                             TaskTraits.UI_USER_VISIBLE,\

@@ -615,6 +615,15 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
             Bitmap thumbnail,\
             AliceToolbarComposition toolbarComposition,\
             Bitmap toolbarBitmap) {\
+        return addAliceToolbarToThumbnail(\
+                thumbnail, toolbarComposition, toolbarBitmap, 0);\
+    }\
+\
+    private @Nullable Bitmap addAliceToolbarToThumbnail(\
+            Bitmap thumbnail,\
+            AliceToolbarComposition toolbarComposition,\
+            Bitmap toolbarBitmap,\
+            int nativeBottomOverlapPx) {\
         try {\
             float scale = thumbnail.getWidth() / (float) toolbarBitmap.getWidth();\
             int navigationHeight =\
@@ -626,6 +635,9 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
             boolean toolbarOnBottom = toolbarComposition.mToolbarOnBottom;\
             if (!toolbarOnBottom) navigationHeight = 0;\
             int alicePageBottom = thumbnail.getHeight();\
+            // 原生页可能已绘制到工具栏下方，只覆盖与模拟导航栏重复的部分。\
+            alicePageBottom -=\
+                    Math.min(navigationHeight, Math.round(nativeBottomOverlapPx * scale));\
             int contentTop = toolbarOnBottom ? 0 : toolbarHeight;\
             int toolbarTop = toolbarOnBottom ? alicePageBottom : 0;\
             int resultHeight =\
@@ -654,7 +666,10 @@ sed -i '/^    private @Nullable Bitmap cacheNativeTabThumbnail(/i\
             Canvas canvas = new Canvas(result);\
             Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);\
             // 页面内容按 1:1 拷贝，避免不必要的双线性采样；只有缩放工具栏时使用过滤。\
+            canvas.save();\
+            canvas.clipRect(0, contentTop, thumbnail.getWidth(), contentTop + alicePageBottom);\
             canvas.drawBitmap(thumbnail, 0, contentTop, null);\
+            canvas.restore();\
             Rect destination = new Rect();\
             destination.set(0, toolbarTop, thumbnail.getWidth(), toolbarTop + toolbarHeight);\
             canvas.drawBitmap(toolbarBitmap, null, destination, paint);\
