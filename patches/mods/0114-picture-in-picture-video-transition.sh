@@ -21,6 +21,7 @@ path13="content/browser/picture_in_picture/picture_in_picture_session.h"
 path14="content/browser/picture_in_picture/picture_in_picture_session.cc"
 path15="content/public/browser/video_picture_in_picture_window_controller.h"
 path16="content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc"
+path17="chrome/android/java/src/org/chromium/chrome/browser/app/ChromeActivity.java"
 
 # 检测是否已应用
 if grep -q 'Alice patch start 0114' "$path1"; then
@@ -400,7 +401,7 @@ void OverlayWindowAndroid::PrepareAlicePlayer(JNIEnv* env, bool reveal) {\
 // Alice patch end 0114
 ' "$path9"
 
-# 单独声明悬浮窗宿主，使默认通道沿用原有主题和任务栈配置。
+# 宿主单独占用一个隐藏任务，避免再次启动 singleTask 浏览器时清掉悬浮窗。
 sed -i '/^    <uses-permission android:name="android\.permission\.FOREGROUND_SERVICE" \/>$/i\
     <!-- Alice patch start 0114 -->\
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />\
@@ -411,11 +412,22 @@ sed -i '/^        <activity android:name="org\.chromium\.chrome\.browser\.media\
         <!-- Alice patch start 0114 -->\
         <activity android:name="org.chromium.chrome.browser.media.PictureInPictureActivity$AliceFloatingActivity"\
             android:exported="false"\
+            android:taskAffinity=""\
             android:theme="@style/Theme.Chromium.Activity.FakeTranslucent"\
             android:excludeFromRecents="true"\
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density|uiMode" />\
         <!-- Alice patch end 0114 -->
 ' "$path3"
+
+# 透明宿主在前台时，下层浏览器仍有输入焦点，但生命周期可能停在 PAUSED。
+sed -i '/^        boolean inMultiWindow = MultiWindowUtils\.getInstance()\.isInMultiWindowMode(this);$/i\
+        // Alice patch start 0114\
+        if (state == ActivityState.PAUSED && hasWindowFocus()\
+                && org.chromium.chrome.browser.media.PictureInPictureActivity.hasAliceOverlayFor(this)) {\
+            return true;\
+        }\
+        // Alice patch end 0114
+' "$path17"
 
 # 复用基类管理的标签页；原有 finishOverlay 会清空该引用。
 sed -i '/^    protected boolean isInitiatorTabDestroyed() {$/i\
@@ -513,7 +525,8 @@ sed -i '/^        Bundle optionsBundle = null;$/i\
                 && !activity.isInPictureInPictureMode() && !((Tab) initiatorTab).isHidden()\
                 && activity.getWindow().getDecorView().getWindowVisibility() == View.VISIBLE) {\
             intent.setClass(activity, AliceFloatingActivity.class);\
-            intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION | Intent.FLAG_ACTIVITY_NO_USER_ACTION);\
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK\
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION | Intent.FLAG_ACTIVITY_NO_USER_ACTION);\
             if (sourceWidth > 0 && sourceHeight > 0) {\
                 intent.putExtra(SOURCE_WIDTH_KEY, sourceWidth);\
                 intent.putExtra(SOURCE_HEIGHT_KEY, sourceHeight);\
@@ -535,6 +548,7 @@ sed -i '/^    private @Nullable Rational mAspectRatio;$/a\
     private static final String ALICE_VIDEO_RECT = "alice.pip.videoRect";\
     public static final class AliceFloatingActivity extends PictureInPictureActivity {}\
     private final Rect mAliceSource = new Rect();\
+    private float mAliceVideoRatio;\
     private final Rect mAliceBounds = new Rect();\
     private final Rect mAliceSafe = new Rect();\
     private final Rect mAliceScreen = new Rect();\
@@ -749,6 +763,47 @@ sed -i '/^    private @Nullable Rational mAspectRatio;$/a\
         if (compositor != null) compositor.requestRender();\
     }\
 \
+    private void restoreAliceBrowserTask() {\
+        // Keep Recents and input on the real browser, without relaunching its Activity.\
+        Activity browser = TabUtils.getActivity(getInitiatorTab());\
+        if (!mAliceResumed || mAliceReturning || mAliceOverlay == null || browser == null\
+                || browser.isFinishing() || browser.isDestroyed() || browser.getTaskId() == getTaskId()\
+                || browser.getWindow().getDecorView().getWindowVisibility() != View.VISIBLE\
+                || ApplicationStatus.getStateForActivity(browser) != ActivityState.PAUSED) return;\
+        moveAliceBrowserTaskToFront(browser);\
+    }\
+\
+    @SuppressWarnings("deprecation")\
+    private boolean moveAliceBrowserTaskToFront(@Nullable Activity browser) {\
+        if (browser == null || browser.isFinishing() || browser.isDestroyed()\
+                || browser.getTaskId() == getTaskId()) return false;\
+        try {\
+            var manager = browser.getSystemService(android.app.ActivityManager.class);\
+            if (manager == null) return false;\
+            for (var task : manager.getAppTasks()) {\
+                var info = AndroidTaskUtils.getTaskInfoFromTask(task);\
+                if (info == null) continue;\
+                int id = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? info.taskId : info.id;\
+                if (id == browser.getTaskId()) {\
+                    task.moveToFront();\
+                    return true;\
+                }\
+            }\
+        } catch (IllegalArgumentException | SecurityException e) {\
+            Log.w(TAG, "Cannot restore browser task", e);\
+        }\
+        return false;\
+    }\
+\
+    public static boolean hasAliceOverlayFor(Activity browser) {\
+        for (Activity activity : ApplicationStatus.getRunningActivities()) {\
+            if (activity instanceof PictureInPictureActivity pip && pip.mAliceResumed\
+                    && pip.mAliceOverlay != null && !pip.isFinishing()\
+                    && TabUtils.getActivity(pip.getInitiatorTab()) == browser) return true;\
+        }\
+        return false;\
+    }\
+\
     private void openAliceSettings() {\
         mAliceDialog = null;\
         mAliceRequestedPermission = true;\
@@ -792,19 +847,22 @@ sed -i '/^    private @Nullable Rational mAspectRatio;$/a\
             mAliceSource.set(source);\
             rememberAlicePage(host);\
             mAliceBounds.set(source);\
+            card.prepareOpening(aliceInitialBounds());\
         } else {\
             mAliceSource.set(0, 0, getIntent().getIntExtra(SOURCE_WIDTH_KEY, 16),\
                     getIntent().getIntExtra(SOURCE_HEIGHT_KEY, 9));\
-            mAliceBounds.set(aliceFloatingBounds(mAliceSafe.right, mAliceSafe.top,\
-                    Math.min(mAliceSafe.width() * 0.6f, aliceDp(320))));\
+            mAliceBounds.set(aliceInitialBounds());\
         }\
+        Rect frame = card.isOpening() ? card.mOpeningFrame : mAliceBounds;\
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(\
-                mAliceBounds.width(), mAliceBounds.height(), type,\
+                frame.width(), frame.height(), type,\
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE\
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL\
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN\
                         | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,\
                 PixelFormat.TRANSLUCENT);\
+        // Only the shadow is a non-touchable overlay. Keep video pixels fully opaque.\
+        p.alpha = 1f;\
         p.gravity = Gravity.TOP | Gravity.LEFT;\
         p.windowAnimations = 0;\
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {\
@@ -812,8 +870,8 @@ sed -i '/^    private @Nullable Rational mAspectRatio;$/a\
             p.setCanPlayMoveAnimation(false);\
         }\
         card.mFrame.addView(card, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);\
-        p.x = mAliceBounds.left;\
-        p.y = mAliceBounds.top;\
+        p.x = frame.left;\
+        p.y = frame.top;\
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {\
             p.setFitInsetsTypes(0);\
             p.layoutInDisplayCutoutMode =\
@@ -967,17 +1025,32 @@ sed -i '/^    private @Nullable Rational mAspectRatio;$/a\
         }\
     }\
 \
+    private float aliceVideoRatio() {\
+        return mAliceVideoRatio > 0f ? mAliceVideoRatio\
+                : (float) mAliceSource.width() / mAliceSource.height();\
+    }\
+\
+    private Rect aliceInitialBounds() {\
+        float width = Math.min(mAliceSafe.width() * 0.6f, aliceDp(320));\
+        float ratio = aliceVideoRatio();\
+        if (ratio < 1f) {\
+            // Keep the initial area comparable to a square, even for tall videos.\
+            width = Math.min(width * (float) Math.sqrt(ratio), mAliceSafe.height() * 0.6f * ratio);\
+        }\
+        return aliceFloatingBounds(mAliceSafe.right, mAliceSafe.top, width);\
+    }\
+\
     private float aliceFloatingWidth(float requestedWidth) {\
-        float ratio = (float) mAliceSource.width() / mAliceSource.height();\
+        float ratio = aliceVideoRatio();\
         int available = mAliceSafe.width() - 2 * aliceDp(6);\
         int max = Math.max(1, Math.min(available, Math.round(mAliceSafe.height() * ratio)));\
-        return Math.min(max, Math.max(aliceDp(156), requestedWidth));\
+        int min = aliceDp(ratio < 1f ? 120 : 156);\
+        return Math.min(max, Math.max(min, requestedWidth));\
     }\
 \
     private void placeAliceWindow(Rect out, float x, float y, float anchorX, float anchorY, float width) {\
         int w = Math.round(width);\
-        int h = Math.max(1, Math.min(mAliceSafe.height(),\
-                Math.round((float) w * mAliceSource.height() / mAliceSource.width())));\
+        int h = Math.max(1, Math.min(mAliceSafe.height(), Math.round(w / aliceVideoRatio())));\
         int inset = Math.min(aliceDp(6), (mAliceSafe.width() - w) / 2);\
         int left = Math.max(mAliceSafe.left + inset,\
                 Math.min(mAliceSafe.right - inset - w, Math.round(x - anchorX * w)));\
@@ -995,7 +1068,7 @@ sed -i '/^    private @Nullable Rational mAspectRatio;$/a\
         if (!(card.mVideo instanceof TextureView texture)) return;\
         TextureView.SurfaceTextureListener delegate = texture.getSurfaceTextureListener();\
         if (delegate == null) return;\
-        texture.setOpaque(false);\
+        texture.setOpaque(true);\
         texture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {\
             @Override\
             public void onSurfaceTextureAvailable(SurfaceTexture surface, int w, int h) {\
@@ -1028,13 +1101,13 @@ sed -i '/^    private @Nullable Rational mAspectRatio;$/a\
         mAliceStarted = true;\
         cancelAliceMotion();\
         notifyAliceFrameReady();\
-        // Cache the player shape before the tab is backgrounded or scrolled away.\
+        if (mAliceCard != card || mAliceReturning || mAliceOverlay == null) return;\
+        // The first video frame is live and the native session has been handed off.\
+        restoreAliceBrowserTask();\
         card.postOnAnimation(() -> {\
             if (mAliceCard == card && !mAliceReturning) prepareAlicePlayer(false);\
         });\
-        float width = Math.min(mAliceSafe.width() * 0.6f, aliceDp(320));\
-        Rect small = aliceFloatingBounds(mAliceSafe.right, mAliceSafe.top, width);\
-        if (!small.equals(mAliceBounds)) animateAliceBounds(small, 280, null);\
+        card.startOpening(aliceInitialBounds());\
     }\
 \
     private void cancelAliceMotion() {\
@@ -1044,13 +1117,6 @@ sed -i '/^    private @Nullable Rational mAspectRatio;$/a\
         ValueAnimator motion = mAliceMotion;\
         mAliceMotion = null;\
         if (motion != null) motion.cancel();\
-    }\
-\
-    private void animateAliceBounds(Rect target, long duration, @Nullable Runnable finished) {\
-        Rect from = new Rect(mAliceBounds);\
-        android.animation.RectEvaluator evaluator = new android.animation.RectEvaluator(new Rect());\
-        animateAlice(duration, a -> setAliceBounds(\
-                evaluator.evaluate(a.getAnimatedFraction(), from, target)), finished);\
     }\
 \
     private void animateAlice(long duration, ValueAnimator.AnimatorUpdateListener update,\
@@ -1076,7 +1142,7 @@ sed -i '/^    private @Nullable Rational mAspectRatio;$/a\
 
 sed -i '/^        constraints\.supportsOpacity = true;$/a\
         // Alice patch start 0114\
-        if (usesAliceOverlay()) constraints.backgroundColor = Color.TRANSPARENT;\
+        if (usesAliceOverlay()) constraints.backgroundColor = Color.BLACK;\
         // Alice patch end 0114
 ' "$path1"
 
@@ -1114,6 +1180,18 @@ sed -i '/^            enterPictureInPictureMode(getPictureInPictureParams());$/c
 ' "$path1"
 
 # 悬浮窗不注册原生画中画参数，切应用时也不再请求系统接手。
+sed -i '/^    public void updateVideoSize(int width, int height) {$/a\
+        // Alice patch start 0114\
+        if (usesAliceOverlay()) {\
+            if (width > 0 && height > 0) {\
+                mAliceVideoRatio = (float) width / height;\
+                if (mAliceCard != null) mAliceCard.requestLayout();\
+            }\
+            return;\
+        }\
+        // Alice patch end 0114
+' "$path1"
+
 sed -i '/^    private void updatePictureInPictureParams() {$/a\
         // Alice patch start 0114\
         if (usesAliceOverlay()) return;\
@@ -1202,60 +1280,119 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             animateAliceDismiss(card, false);\
             return;\
         }\
+        mAliceSelectionRequested = false;\
+        mAliceReturnStarted = android.os.SystemClock.uptimeMillis();\
+        // Choose the transition on tap, before a launch can change browser visibility.\
         Activity activity = TabUtils.getActivity(getInitiatorTab());\
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()\
-                || !aliceBrowserFocused(activity) || !aliceTaskVisible(activity)) {\
+        if (activity == null || activity.isDestroyed() || activity.isFinishing()\
+                || !aliceBrowserFocused(activity)) {\
+            // Start the task switch on tap. Neither the launch nor its retry waits for the fade.\
+            boolean movedTask = moveAliceBrowserTaskToFront(activity);\
+            if (!movedTask) launchAliceTab();\
+            if (mAliceCard != card || mAliceOverlay == null || isFinishing()\
+                    || !isNativeHandleInitialized()) return;\
+            mAliceUi.postDelayed(() -> checkAliceLaunch(card, movedTask), 32);\
             animateAliceDismiss(card, true);\
             return;\
         }\
-        mAliceSelectionRequested = false;\
         mAliceRestoreRequested = false;\
         mAlicePlayerSubmitted = false;\
         mAliceVisibleSince = 0;\
-        mAliceReturnStarted = android.os.SystemClock.uptimeMillis();\
         mAliceBeforeReturn.set(aliceHostBounds(card));\
         if (mAliceBeforeReturn.isEmpty()) mAliceBeforeReturn.set(mAliceBounds);\
         mAliceBounds.set(mAliceBeforeReturn);\
-        // Recheck focus on the next frame, after pending task changes.\
         card.postOnAnimation(mAliceCheckPlayer);\
     }\
 \
     private void animateAliceDismiss(AliceVideoCard card, boolean focusTab) {\
-        animateAlice(200, a -> {\
+        animateAlice(170, a -> {\
             float t = a.getAnimatedFraction();\
             float scale = 1f - 0.38f * t;\
             card.setScaleX(scale);\
             card.setScaleY(scale);\
             card.setAlpha(1f - t);\
             card.mShadowView.invalidate();\
-        }, () -> {\
+        }, focusTab ? null : () -> {\
             if (mAliceCard != card || isFinishing() || !isNativeHandleInitialized()) return;\
-            if (!focusTab) {\
-                finishOverlay(/* closeByNative= */ false);\
-                return;\
-            }\
-            activateAliceTab();\
+            finishOverlay(/* closeByNative= */ false);\
         });\
     }\
 \
-    private void activateAliceTab() {\
-        // Launch before removing the overlay. The tab intent can itself finish this host.\
-        cancelAliceMotion();\
-        if (launchAliceTab()) finishAliceReturn();\
-        else onBackToTab();\
-    }\
-\
-    private boolean launchAliceTab() {\
+    private void launchAliceTab() {\
         Tab tab = getInitiatorTab();\
-        if (tab == null || tab.isDestroyed()) return false;\
+        if (tab == null || tab.isDestroyed()) return;\
+        // Target the existing browser task, not the independent overlay or the launcher.\
+        var window = tab.getWindowAndroid();\
+        Activity browser = window == null ? null : window.getActivity().get();\
+        if (browser != null && !browser.isFinishing() && !browser.isDestroyed()) {\
+            try {\
+                MediaCaptureUtils.bringTabToFront(this, tab);\
+                return;\
+            } catch (SecurityException | IllegalArgumentException e) {\
+                Log.w(TAG, "Cannot bring video task to front", e);\
+            }\
+        }\
         Intent intent = IntentHandler.createTrustedBringTabToFrontIntent(\
                 tab.getId(), IntentHandler.BringToFrontSource.ACTIVATE_TAB);\
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);\
         try {\
-            return IntentUtils.safeStartActivity(getApplicationContext(), intent);\
+            IntentUtils.safeStartActivity(getApplicationContext(), intent);\
         } catch (SecurityException | IllegalArgumentException e) {\
-            return false;\
+            Log.w(TAG, "Cannot launch video tab", e);\
         }\
+    }\
+\
+    private void checkAliceLaunch(AliceVideoCard card, boolean allowFallback) {\
+        if (mAliceCard != card || mAliceOverlay == null || !mAliceReturning\
+                || isFinishing() || !isNativeHandleInitialized()) return;\
+        Tab tab = getInitiatorTab();\
+        if (tab == null || tab.isDestroyed()) {\
+            finishAliceReturn();\
+            return;\
+        }\
+        // Use the owning tab window even while its WebContents is detached.\
+        var window = tab.getWindowAndroid();\
+        Activity browser = window == null ? null : window.getActivity().get();\
+        long elapsed = android.os.SystemClock.uptimeMillis() - mAliceReturnStarted;\
+        if (browser != null && !browser.isFinishing() && !browser.isDestroyed()\
+                && aliceBrowserFocused(browser)) {\
+            if (ensureAliceTabSelected(browser, tab) && mAliceMotion == null) {\
+                finishAliceReturn();\
+                return;\
+            }\
+        } else if (allowFallback && elapsed < 1000) {\
+            int state = ApplicationStatus.getStateForActivity(browser);\
+            if (state != ActivityState.STARTED && state != ActivityState.RESUMED) {\
+                // No sign of a task transition yet. Use the tab intent during the fade.\
+                launchAliceTab();\
+            }\
+        }\
+        if (mAliceOverlay == null || mAliceCard != card) return;\
+        if (mAliceMotion != null) {\
+            mAliceUi.postDelayed(() -> checkAliceLaunch(card, false), 16);\
+            return;\
+        }\
+        var params = (WindowManager.LayoutParams) card.mFrame.getLayoutParams();\
+        if (elapsed >= 1000) {\
+            // Keep the live video usable if Android did not bring the browser forward.\
+            mAliceReturning = false;\
+            card.setScaleX(1f);\
+            card.setScaleY(1f);\
+            card.setAlpha(1f);\
+            params.alpha = 1f;\
+            params.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;\
+            setAliceBounds(mAliceBounds);\
+            card.scheduleDisplayRefresh();\
+            return;\
+        }\
+        if (params.alpha != 0f) {\
+            // The faded window must not intercept touches while the task is starting.\
+            params.alpha = 0f;\
+            params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;\
+            setAliceBounds(mAliceBounds);\
+            if (mAliceOverlay == null) return;\
+        }\
+        mAliceUi.postDelayed(() -> checkAliceLaunch(card, false), 32);\
     }\
 \
     private boolean ensureAliceTabSelected(Activity activity, Tab tab) {\
@@ -1284,26 +1421,11 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
 \
     private boolean aliceBrowserFocused(Activity activity) {\
         View host = activity.getWindow().getDecorView();\
-        if (!host.isAttachedToWindow() || host.getWindowVisibility() != View.VISIBLE\
-                || !host.isShown() || !host.hasWindowFocus()) return false;\
+        // The overlay is non-focusable. Only the browser window can confirm it is in front.\
+        if (!host.hasWindowFocus() || !host.isAttachedToWindow()\
+                || host.getWindowVisibility() != View.VISIBLE || !host.isShown()) return false;\
         int state = ApplicationStatus.getStateForActivity(activity);\
-        // The non-focusable PiP host can be resumed while Chrome underneath is paused.\
-        // Neither lifecycle state alone proves that the video task is on screen.\
-        return state == ActivityState.RESUMED || (mAliceResumed && activity.getTaskId() == getTaskId()\
-                && (state == ActivityState.STARTED || state == ActivityState.PAUSED));\
-    }\
-\
-    private boolean aliceTaskVisible(Activity activity) {\
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S_V2) return true;\
-        try {\
-            int id = activity.getTaskId();\
-            var task = AndroidTaskUtils.getAppTaskFromId(activity, id);\
-            if (task == null) return false;\
-            var info = AndroidTaskUtils.getTaskInfoFromTask(task);\
-            return info != null && info.taskId == id && info.isVisible();\
-        } catch (IllegalArgumentException | SecurityException e) {\
-            return false;\
-        }\
+        return state == ActivityState.RESUMED || state == ActivityState.PAUSED;\
     }\
 \
     private void checkAlicePlayer() {\
@@ -1312,16 +1434,13 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
         if (card == null) return;\
         Tab tab = getInitiatorTab();\
         Activity activity = TabUtils.getActivity(tab);\
-        if (tab == null || activity == null || activity.isDestroyed() || activity.isFinishing()\
-                || !aliceBrowserFocused(activity)) {\
-            // Once the overlay spans the screen, never shrink that full-screen surface.\
-            if (mAliceVisibleSince == 0) animateAliceDismiss(card, true);\
-            else activateAliceTab();\
+        long now = android.os.SystemClock.uptimeMillis();\
+        if (tab == null || activity == null || activity.isDestroyed() || activity.isFinishing()) {\
+            finishAliceReturn();\
             return;\
         }\
-        long now = android.os.SystemClock.uptimeMillis();\
         View host = activity.getWindow().getDecorView();\
-        if (ensureAliceTabSelected(activity, tab)) {\
+        if (mAliceVisibleSince != 0 || ensureAliceTabSelected(activity, tab)) {\
             if (mAliceOverlay == null || !isNativeHandleInitialized()) return;\
             if (mAliceVisibleSince == 0) {\
                 mAliceVisibleSince = now;\
@@ -1330,17 +1449,23 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
                 if (target != null && !target.isEmpty()) card.returnVideo(target);\
             }\
             if (mAliceOverlay == null || !isNativeHandleInitialized()) return;\
-            if (card.mWaitingForLayout) card.startReveal(now - mAliceVisibleSince);\
-            if (!card.mRevealing) restoreAlicePlayer();\
-            if (mAliceMotion == null && mAliceRestoreRequested\
-                    && (mAlicePlayerSubmitted || now - mAliceRestoreTime >= 750)) {\
-                // The texture covers the player until the restored page frame is ready.\
+            if (!card.mRevealing) {\
+                // No matching destination: remove the overlay before the page takes over.\
                 finishAliceReturn();\
                 return;\
             }\
+            if (card.mWaitingForLayout) {\
+                card.startReveal(now - mAliceVisibleSince);\
+                if (!card.mWaitingForLayout) return; // Resumed by the animation end callback.\
+            } else {\
+                restoreAlicePlayer();\
+                if (mAlicePlayerSubmitted || now - mAliceRestoreTime >= 750) {\
+                    finishAliceReturn();\
+                    return;\
+                }\
+            }\
         } else if (now - mAliceReturnStarted >= 2000) {\
-            if (mAliceVisibleSince == 0) animateAliceDismiss(card, true);\
-            else activateAliceTab();\
+            onBackToTab();\
             return;\
         }\
         AliceVideoCard next = mAliceCard;\
@@ -1403,8 +1528,9 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
         private boolean mInterrupted;\
         private int mBlur;\
         private final Runnable mHideControls = this::hideControls;\
+        private boolean mCornerResize;\
         private float mPinchSpan;\
-        private float mPinchWidth;\
+        private float mResizeWidth;\
         private float mAnchorX;\
         private float mAnchorY;\
         private final Rect mDownBounds = new Rect();\
@@ -1418,6 +1544,8 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
         private final float[] mPlayerCorners = new float[4];\
         private boolean mHasPlayerCorners;\
         private final float[] mVideoRadii = new float[8];\
+        private final Rect mOpeningFrame = new Rect();\
+        private boolean mPassingTouches;\
         private final RectF mRevealVideo = new RectF();\
         private final Rect mRevealTarget = new Rect();\
         private final android.graphics.Path mRevealPath = new android.graphics.Path();\
@@ -1560,13 +1688,13 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
         // Keep the non-touchable surface stationary while the card folds inside it.\
         private boolean layoutShadow() {\
             WindowManager.LayoutParams p = mShadowParams;\
-            Rect full = videoBounds();\
+            Rect full = isOpening() ? mOpeningFrame : videoBounds();\
             int pad = shadowMargin();\
             int w = Math.min(mAliceScreen.width(), full.width() + 2 * pad);\
             int h = Math.min(mAliceScreen.height(), full.height() + 2 * pad);\
             int x = full.left - pad;\
             int y = full.top - pad;\
-            if (mPinchSpan > 0f) {\
+            if (isResizing()) {\
                 // Reuse the shadow surface for small changes; only the video needs exact bounds.\
                 if (p.x <= Math.max(mAliceScreen.left, x) && p.y <= Math.max(mAliceScreen.top, y)\
                         && p.x + p.width >= Math.min(mAliceScreen.right, full.right + pad)\
@@ -1596,6 +1724,47 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             mPlayerCorners[1] = tr;\
             mPlayerCorners[2] = br;\
             mPlayerCorners[3] = bl;\
+            invalidate();\
+        }\
+\
+        private boolean isOpening() {\
+            return !mOpeningFrame.isEmpty();\
+        }\
+\
+        private void prepareOpening(Rect target) {\
+            if (mAliceSource.equals(target)) return;\
+            // One fixed surface covers the entire path. Only the live texture moves inside it.\
+            mOpeningFrame.set(mAliceSource);\
+            mOpeningFrame.union(target);\
+            mRevealVideo.set(mAliceSource);\
+            setClipToOutline(false);\
+        }\
+\
+        private void startOpening(Rect target) {\
+            if (!isOpening() || !mOpeningFrame.contains(target) || mAliceSource.equals(target)) {\
+                finishOpening(target);\
+                return;\
+            }\
+            animateAlice(240, a -> {\
+                float t = a.getAnimatedFraction();\
+                mRevealVideo.set(\
+                        mAliceSource.left + (target.left - mAliceSource.left) * t,\
+                        mAliceSource.top + (target.top - mAliceSource.top) * t,\
+                        mAliceSource.right + (target.right - mAliceSource.right) * t,\
+                        mAliceSource.bottom + (target.bottom - mAliceSource.bottom) * t);\
+                mRevealVideo.round(mAliceBounds);\
+                invalidate();\
+                mShadowView.invalidate();\
+            }, () -> finishOpening(target));\
+        }\
+\
+        private void finishOpening(Rect target) {\
+            if (!isOpening() && target.equals(mAliceBounds)) return;\
+            mOpeningFrame.setEmpty();\
+            setClipToOutline(true);\
+            invalidateOutline();\
+            setAliceBounds(target);\
+            requestLayout();\
             invalidate();\
         }\
 \
@@ -1630,12 +1799,13 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             if (visibleMs < 220 && (isLayoutRequested() || getWidth() < mRevealTarget.width()\
                     || getHeight() < mRevealTarget.height())) return;\
             mWaitingForLayout = false;\
-            animateAlice(320, a -> {\
+            // Let the final overlay frame draw before telling Blink to exit PiP.\
+            animateAlice(240, a -> {\
                 float t = a.getAnimatedFraction();\
                 interpolate(mRevealVideo, mRevealTarget, t);\
                 mRevealProgress = t;\
                 invalidate();\
-            }, PictureInPictureActivity.this::restoreAlicePlayer);\
+            }, () -> postOnAnimation(mAliceCheckPlayer));\
         }\
 \
         void clearReveal() {\
@@ -1650,8 +1820,8 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
 \
         @Override\
         protected void dispatchDraw(Canvas canvas) {\
-            if (!mRevealing) {\
-                if (mPinchSpan > 0f) {\
+            if (!mRevealing && !isOpening()) {\
+                if (isResizing()) {\
                     int save = canvas.save();\
                     drawScaledVideo(canvas, getWidth() * 0.5f, getHeight() * 0.5f, getWidth(), getHeight());\
                     canvas.restoreToCount(save);\
@@ -1705,7 +1875,7 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
         // Fit the video inside the overlay if the stream changes aspect ratio.\
         @Override\
         protected void onMeasure(int widthSpec, int heightSpec) {\
-            if (mRevealing || mPinchSpan > 0f) {\
+            if (mRevealing || isResizing()) {\
                 // Scale the live layer without resizing its Surface on every gesture sample.\
                 setMeasuredDimension(MeasureSpec.getSize(widthSpec), MeasureSpec.getSize(heightSpec));\
                 return;\
@@ -1717,15 +1887,17 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             } else {\
                 super.onMeasure(widthSpec, heightSpec);\
             }\
-            Rational aspect = mAspectRatio;\
             int w = mEdge == 0 ? getMeasuredWidth() : mSlideBounds.width();\
             int h = mEdge == 0 ? getMeasuredHeight() : mSlideBounds.height();\
+            if (isOpening()) {\
+                w = mAliceSource.width();\
+                h = mAliceSource.height();\
+            }\
             if (w <= 0 || h <= 0) return;\
-            float ratio = aspect == null || aspect.getNumerator() <= 0 || aspect.getDenominator() <= 0\
-                    ? (float) w / h : aspect.floatValue();\
+            float ratio = aliceVideoRatio();\
             int width = Math.min(w, Math.max(1, Math.round(h * ratio)));\
             int height = Math.min(h, Math.max(1, Math.round(w / ratio)));\
-            if (mEdge == 0 && width == w && height == h) return;\
+            if (mEdge == 0 && !isOpening() && width == w && height == h) return;\
             mVideo.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),\
                     MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));\
         }\
@@ -1733,14 +1905,18 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
         @Override\
         protected void onLayout(boolean changed, int left, int top, int right, int bottom) {\
             super.onLayout(changed, left, top, right, bottom);\
-            // Normal input already follows the video window, including the folded handle.\
-            if (mRevealing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {\
+            // Only the animated viewport extends outside the video. Restore input on landing.\
+            boolean passTouches = isOpening() || mRevealing;\
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && mPassingTouches != passTouches) {\
                 var root = getRootSurfaceControl();\
-                if (root != null) root.setTouchableRegion(new android.graphics.Region());\
+                if (root != null) {\
+                    root.setTouchableRegion(passTouches ? new android.graphics.Region() : null);\
+                    mPassingTouches = passTouches;\
+                }\
             }\
-            if ((changed || mRevealing) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {\
+            if ((changed || passTouches) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {\
                 // The handle lies entirely in the back gesture strip on many phones.\
-                setSystemGestureExclusionRects(mRevealing ? java.util.Collections.emptyList()\
+                setSystemGestureExclusionRects(passTouches ? java.util.Collections.emptyList()\
                         : java.util.Collections.singletonList(new Rect(0, 0, getWidth(), getHeight())));\
             }\
             // Keep the trailing edge visible while the leading edge slides off screen.\
@@ -1779,7 +1955,12 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             Rect old = new Rect(mAliceSafe);\
             updateAliceDisplay(manager);\
             if (!mAliceStarted || old.equals(mAliceSafe)) return;\
-            endPinch();\
+            if (isOpening()) {\
+                cancelAliceMotion();\
+                finishOpening(aliceInitialBounds());\
+                return;\
+            }\
+            endResize();\
             float fraction = (mAliceBounds.exactCenterY() - old.top) / Math.max(1, old.height());\
             float cy = mAliceSafe.top + fraction * mAliceSafe.height();\
             int edge = mEdge != 0 ? mEdge : (mAliceBounds.centerX() < old.centerX() ? -1 : 1);\
@@ -1813,6 +1994,7 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
                     int height = MeasureSpec.getSize(heightSpec);\
                     int barHeight = Math.min(aliceDp(26), height / 4);\
                     int buttonSize = Math.min(aliceDp(44), (height - barHeight) / 2);\
+                    buttonSize = Math.min(buttonSize, MeasureSpec.getSize(widthSpec) * 3 / 10);\
                     for (int i = 0; i < getChildCount(); ++i) {\
                         View child = getChildAt(i);\
                         ViewGroup.LayoutParams params = child.getLayoutParams();\
@@ -2070,12 +2252,45 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             mDownFold = mFold;\
             mDownSide = mEdge;\
             mMoved = false;\
+            int corner = Math.min(aliceDp(24), Math.min(getWidth(), getHeight()) / 3);\
+            float x = event.getX(index);\
+            float y = event.getY(index);\
+            mCornerResize = mEdge == 0 && !mPinched\
+                    && Math.min(x, getWidth() - x) < corner\
+                    && Math.min(y, getHeight() - y) < corner;\
+            if (mCornerResize) {\
+                // Anchor the opposite corner. A tap still belongs to the button under it.\
+                mAnchorX = x < getWidth() / 2f ? 1f : 0f;\
+                mAnchorY = y < getHeight() / 2f ? 1f : 0f;\
+                mResizeWidth = mDownBounds.width();\
+            }\
+        }\
+\
+        private boolean isResizing() {\
+            return mPinchSpan > 0f || (mCornerResize && mMoved);\
+        }\
+\
+        private void resize(float x, float y, float width) {\
+            mResizeWidth = aliceFloatingWidth(width);\
+            placeAliceWindow(mVisibleBounds, x, y, mAnchorX, mAnchorY, mResizeWidth);\
+            if (!mVisibleBounds.equals(mAliceBounds)) setAliceBounds(mVisibleBounds);\
+        }\
+\
+        private void resizeCorner(float dx, float dy) {\
+            // Project each screen-space delta onto the video diagonal.\
+            float ratio = aliceVideoRatio();\
+            float outwardX = mAnchorX == 0f ? dx : -dx;\
+            float outwardY = mAnchorY == 0f ? dy : -dy;\
+            float dw = (outwardX * ratio + outwardY) * ratio / (ratio * ratio + 1f);\
+            resize(mAnchorX == 0f ? mDownBounds.left : mDownBounds.right,\
+                    mAnchorY == 0f ? mDownBounds.top : mDownBounds.bottom, mResizeWidth + dw);\
         }\
 \
         private void pinch(MotionEvent event, int lifted) {\
             if (event.getPointerCount() - (lifted >= 0 ? 1 : 0) != 2) return;\
             if (!mPinched) {\
                 mPinched = true;\
+                mCornerResize = false;\
                 hideControls();\
             }\
             if (mEdge != 0) return;\
@@ -2089,21 +2304,21 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             float span = Math.max(aliceDp(8), (float) Math.hypot(dx, dy));\
             if (mPinchSpan == 0f || event.getActionMasked() != MotionEvent.ACTION_MOVE) {\
                 mPinchSpan = span;\
-                mPinchWidth = mAliceBounds.width();\
-                mAnchorX = (x - mAliceBounds.left) / mPinchWidth;\
+                mResizeWidth = mAliceBounds.width();\
+                mAnchorX = (x - mAliceBounds.left) / mResizeWidth;\
                 mAnchorY = (y - mAliceBounds.top) / mAliceBounds.height();\
                 return;\
             }\
             // Retain subpixel motion and reverse immediately at either size limit.\
-            mPinchWidth = aliceFloatingWidth(mPinchWidth * span / mPinchSpan);\
+            resize(x, y, mResizeWidth * span / mPinchSpan);\
             mPinchSpan = span;\
-            placeAliceWindow(mVisibleBounds, x, y, mAnchorX, mAnchorY, mPinchWidth);\
-            if (!mVisibleBounds.equals(mAliceBounds)) setAliceBounds(mVisibleBounds);\
         }\
 \
-        private void endPinch() {\
-            if (mPinchSpan == 0f) return;\
+        private void endResize() {\
+            boolean resizing = isResizing();\
+            mCornerResize = false;\
             mPinchSpan = 0f;\
+            if (!resizing) return;\
             WindowManager manager = mAliceOverlay;\
             if (manager != null) updateShadow(manager);\
             requestLayout();\
@@ -2112,10 +2327,10 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
 \
         @Override\
         public boolean onInterceptTouchEvent(MotionEvent event) {\
-            if (mAliceOverlay == null || !mAliceStarted || mAliceReturning) return true;\
+            if (mAliceOverlay == null || !mAliceStarted || isOpening() || mAliceReturning) return true;\
             int action = event.getActionMasked();\
             if (action == MotionEvent.ACTION_DOWN) {\
-                endPinch();\
+                endResize();\
                 refreshDisplay();\
                 mInterrupted = mAliceMotion != null;\
                 cancelAliceMotion();\
@@ -2143,6 +2358,12 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
             if (!mMoved && Math.hypot(dx, dy) < slop) return;\
             if (!mMoved) hideControls();\
             mMoved = true;\
+            if (mCornerResize) {\
+                mDownX = event.getRawX();\
+                mDownY = event.getRawY();\
+                resizeCorner(dx, dy);\
+                return;\
+            }\
             // Uncover the hidden width over a short inward pull. After that the whole\
             // window follows the finger 1:1. Reversing follows exactly the same path.\
             float inward = -mDownSide * dx;\
@@ -2170,14 +2391,14 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
 \
         @Override\
         public boolean onTouchEvent(MotionEvent event) {\
-            if (mAliceOverlay == null || !mAliceStarted || mAliceReturning) return false;\
+            if (mAliceOverlay == null || !mAliceStarted || isOpening() || mAliceReturning) return false;\
             switch (event.getActionMasked()) {\
                 case MotionEvent.ACTION_POINTER_DOWN:\
                     pinch(event, -1);\
                     break;\
                 case MotionEvent.ACTION_POINTER_UP:\
                     if (event.getPointerCount() == 2) {\
-                        endPinch();\
+                        endResize();\
                         mInterrupted = false;\
                         startDrag(event, 1 - event.getActionIndex());\
                     } else {\
@@ -2190,12 +2411,12 @@ sed -i '/^    private boolean mHideButtonClicked;$/a\
                     else drag(event);\
                     break;\
                 case MotionEvent.ACTION_CANCEL:\
-                    endPinch();\
+                    endResize();\
                     settle(mStashed && mDownSide == mEdge);\
                     break;\
                 case MotionEvent.ACTION_UP:\
-                    endPinch();\
                     if (!mPinched || mMoved) drag(event);\
+                    endResize();\
                     if (!mMoved && !mPinched) {\
                         boolean handle = mEdge != 0;\
                         performClick();\
